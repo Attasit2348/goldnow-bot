@@ -1,181 +1,490 @@
-from flask import Flask, render_template, jsonify, request
-import requests
-import threading
+import os
 import time
+import threading
+from datetime import datetime, timezone, timedelta
+import requests
 import pandas as pd
-from datetime import datetime
+import numpy as np
+from flask import Flask, render_template, jsonify, request
 
 app = Flask(__name__)
 
-TELEGRAM_BOT_TOKEN = "8986056921:AAGRWD4YpmhnoHL47__TmzA6qa5JR4ShDHw"
-TELEGRAM_CHAT_ID = "6713234903"
+# ==========================================
+# CONFIGURATION (รองรับทั้งค่าเดิมและ Render Env)
+# ==========================================
+TELEGRAM_BOT_TOKEN = os.environ.get(
+    "TELEGRAM_BOT_TOKEN", "8986056921:AAGRWD4YpmhnoHL47__TmzA6qa5JR4ShDHw"
+)
+TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "6713234903")
+DEFAULT_FACTOR = float(os.environ.get("GOLD_FACTOR", "0.4735"))
+DEFAULT_CAPITAL = float(os.environ.get("DEFAULT_CAPITAL", "65000"))
+DEFAULT_RISK_PCT = float(os.environ.get("DEFAULT_RISK_PCT", "2.0"))
 
-raw_ticks = []
-ohlc_candles = {
-    "1h": [],
-    "4h": [],
-    "1d": []
+BKK_TZ = timezone(timedelta(hours=7))
+
+HSH_API_URL = "https://apicheckpricev3.huasengheng.com/api/Values/GetPrice"
+YAHOO_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                  "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 }
 
-latest_price_data = {
-    "sell_price": 0,
-    "buy_price": 0,
-    "last_updated": "-",
-    "signal": "WAIT",
-    "score": "กำลังสะสมข้อมูล..."
+state_lock = threading.Lock()
+cached_history_df = None
+last_history_fetch_ts = 0
+
+dashboard_state = {
+    "status": "LOADING...",
+    "source_time": "-",
+    "hsh_time": "-",
+    "est_sell": 0,
+    "change_vs_prev": 0,
+    "gold_now_sell": 0,
+    "buyback": 0,
+    "basis_vs_model": 0,
+    "spread": 80,
+    "suggest_thb_adj": 0,
+    "factor": DEFAULT_FACTOR,
+    "bar_o": 0,
+    "bar_h": 0,
+    "bar_l": 0,
+    "bar_c": 0,
+    "xau_usd": 0.0,
+    "bar_change_pct": 0.0,
+    "usd_thb": 0.0,
+    "thb_change_pct": 0.0,
+    "h1_confirmed": "MIXED",
+    "d1_trend": "MIXED",
+    "local_trend": "MIXED",
+    "regime": "MIXED / TRANSITION",
+    "ema21": 0,
+    "ema50": 0,
+    "ema200": 0,
+    "rsi14": 50.0,
+    "atr14": 0,
+    "volatility": "NORMAL",
+    "prev_d_high": 0,
+    "prev_d_low": 0,
+    "prev_d_close": 0,
+    "range_high": 0,
+    "range_low": 0,
+    "fib_382_500": "-",
+    "fib_618": 0,
+    "setup": "WAIT",
+    "plan": "PLAN LONG",
+    "entry": 0,
+    "stop_loss": 0,
+    "tp1": 0,
+    "tp2": 0,
+    "default_capital": DEFAULT_CAPITAL,
+    "default_risk_pct": DEFAULT_RISK_PCT,
+    "error": None,
 }
 
-def send_telegram_alert(message):
-    if not TELEGRAM_BOT_TOKEN:
+
+def send_telegram_alert(message: str):
+    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
         return
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
-    payload = {"chat_id": TELEGRAM_CHAT_ID, "text": message}
     try:
-        requests.post(url, json=payload, timeout=5)
+        requests.post(
+            url,
+            json={"chat_id": TELEGRAM_CHAT_ID, "text": message},
+            timeout=6,
+        )
     except Exception as e:
-        print(f"Error sending alert: {e}")
+        print(f"[Telegram Error] {e}")
 
-def parse_price(val):
+
+def parse_price(val) -> float:
     if val is None:
         return 0.0
     if isinstance(val, (int, float)):
         return float(val)
-    clean_str = str(val).replace(',', '').strip()
-    return float(clean_str) if clean_str else 0.0
+    clean_str = str(val).replace(",", "").strip()
+    try:
+        return float(clean_str) if clean_str else 0.0
+    except ValueError:
+        return 0.0
 
-def calc_indicators(df_ohlc):
-    """ฟังก์ชันคำนวณ EMA21, EMA50, EMA200 และ RSI14"""
-    if len(df_ohlc) < 3:
-        return df_ohlc
-    
-    # คำนวณ EMA 21, 50, 200
-    df_ohlc['ema21'] = df_ohlc['close'].ewm(span=min(21, len(df_ohlc)), adjust=False).mean()
-    df_ohlc['ema50'] = df_ohlc['close'].ewm(span=min(50, len(df_ohlc)), adjust=False).mean()
-    df_ohlc['ema200'] = df_ohlc['close'].ewm(span=min(200, len(df_ohlc)), adjust=False).mean()
 
-    # คำนวณ RSI 14
-    delta = df_ohlc['close'].diff()
-    gain = delta.where(delta > 0, 0)
-    loss = -delta.where(delta < 0, 0)
-    avg_gain = gain.ewm(alpha=1/14, adjust=False).mean()
-    avg_loss = loss.ewm(alpha=1/14, adjust=False).mean()
-    rs = avg_gain / (avg_loss + 1e-10)
-    df_ohlc['rsi'] = 100 - (100 / (1 + rs))
-    return df_ohlc
+def fetch_hsh_price() -> dict:
+    """ดึงราคาทองคำแท่ง 96.5% จาก ฮั่วเซ่งเฮง API"""
+    res = requests.get(HSH_API_URL, timeout=6)
+    res.raise_for_status()
+    data = res.json()
 
-def to_chart_data(df_ohlc):
-    chart_data = []
-    for idx, row in df_ohlc.iterrows():
-        item = {
-            "time": int(idx.timestamp()),
-            "open": float(row['open']),
-            "high": float(row['high']),
-            "low": float(row['low']),
-            "close": float(row['close']),
-            "ema21": float(row['ema21']) if 'ema21' in row and not pd.isna(row['ema21']) else None,
-            "ema50": float(row['ema50']) if 'ema50' in row and not pd.isna(row['ema50']) else None,
-            "ema200": float(row['ema200']) if 'ema200' in row and not pd.isna(row['ema200']) else None
-        }
-        chart_data.append(item)
-    return chart_data
+    target = None
+    if isinstance(data, list):
+        for row in data:
+            g_type = str(row.get("GoldType", "")).upper()
+            g_code = str(row.get("GoldCode", "")).strip()
+            if g_code == "96.50" and g_type in ("HSH", "BULLION"):
+                target = row
+                break
+        if target is None and len(data) > 0:
+            target = data[0]
+    elif isinstance(data, dict):
+        target = data
 
-def get_tf_bias(df_ohlc):
-    if len(df_ohlc) < 3:
-        return 0
-    last = df_ohlc.iloc[-1]
-    c, e21, e50, rsi = last['close'], last.get('ema21', 0), last.get('ema50', 0), last.get('rsi', 50)
-    
-    if c >= e21 and e21 >= e50 and rsi >= 50:
-        return 1
-    elif c <= e21 and e21 <= e50 and rsi <= 50:
-        return -1
-    return 0
+    if not target:
+        raise ValueError("ไม่พบข้อมูลราคา 96.50 จาก HSH API")
 
-def fetch_hsh_api():
-    global raw_ticks, ohlc_candles, latest_price_data
-    last_signal = "WAIT"
+    sell = parse_price(target.get("Sell") or target.get("Sell965") or target.get("sell"))
+    buy = parse_price(target.get("Buy") or target.get("Buy965") or target.get("buy"))
+    str_time = target.get("StrTimeUpdate") or target.get("TimeUpdate") or "-"
+    return {"sell": sell, "buy": buy, "str_time": str_time}
 
+
+def fetch_yahoo_1h(symbol: str, range_str: str = "1mo") -> pd.DataFrame:
+    """ดึงแท่งเทียน 1H จาก Yahoo Finance"""
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?interval=1h&range={range_str}"
+    res = requests.get(url, headers=YAHOO_HEADERS, timeout=10)
+    res.raise_for_status()
+    payload = res.json()
+
+    result = payload["chart"]["result"][0]
+    timestamps = result["timestamp"]
+    quote = result["indicators"]["quote"][0]
+
+    df = pd.DataFrame({
+        "open": quote["open"],
+        "high": quote["high"],
+        "low": quote["low"],
+        "close": quote["close"],
+    }, index=pd.to_datetime(timestamps, unit="s", utc=True).tz_convert(BKK_TZ))
+
+    df.index = df.index.floor("h")
+    df = df[~df.index.duplicated(keep="last")].dropna(subset=["close"])
+    return df
+
+
+def build_calc_history(factor: float = DEFAULT_FACTOR) -> pd.DataFrame:
+    """จำลองชีต Calc_History_1H (EMA21/50/200, Wilder RSI14, Wilder ATR14)"""
+    try:
+        df_xau = fetch_yahoo_1h("GC=F", "1mo")
+    except Exception:
+        df_xau = fetch_yahoo_1h("XAUUSD=X", "1mo")
+
+    df_thb = fetch_yahoo_1h("THB=X", "1mo")
+
+    df = df_xau.copy()
+    df["usd_thb"] = df_thb["close"].reindex(df.index, method="ffill").bfill()
+    df["xau_close"] = df["close"]
+
+    for col_src, col_dst in [
+        ("open", "Open_THB"),
+        ("high", "High_THB"),
+        ("low", "Low_THB"),
+        ("close", "Close_THB"),
+    ]:
+        df[col_dst] = np.round(df[col_src] * df["usd_thb"] * factor, -1)
+
+    close_arr = df["Close_THB"].values.astype(float)
+    high_arr = df["High_THB"].values.astype(float)
+    low_arr = df["Low_THB"].values.astype(float)
+    n = len(df)
+
+    # EMA 21, 50, 200 (สูตรเดียวกับ Excel)
+    ema21 = np.zeros(n)
+    ema50 = np.zeros(n)
+    ema200 = np.zeros(n)
+    ema21[0] = ema50[0] = ema200[0] = close_arr[0]
+    for i in range(1, n):
+        ema21[i] = close_arr[i] * (2.0 / 22.0) + ema21[i - 1] * (1.0 - 2.0 / 22.0)
+        ema50[i] = close_arr[i] * (2.0 / 51.0) + ema50[i - 1] * (1.0 - 2.0 / 51.0)
+        ema200[i] = close_arr[i] * (2.0 / 201.0) + ema200[i - 1] * (1.0 - 2.0 / 201.0)
+
+    df["EMA_21"] = ema21
+    df["EMA_50"] = ema50
+    df["EMA_200"] = ema200
+
+    # Wilder's RSI 14
+    gain = np.zeros(n)
+    loss = np.zeros(n)
+    for i in range(1, n):
+        diff = close_arr[i] - close_arr[i - 1]
+        gain[i] = diff if diff > 0 else 0.0
+        loss[i] = -diff if diff < 0 else 0.0
+
+    avg_gain = np.full(n, np.nan)
+    avg_loss = np.full(n, np.nan)
+    rsi14 = np.full(n, 50.0)
+    if n > 14:
+        avg_gain[14] = np.mean(gain[1:15])
+        avg_loss[14] = np.mean(loss[1:15])
+        rsi14[14] = 100.0 if avg_loss[14] == 0 else 100.0 - (100.0 / (1.0 + avg_gain[14] / avg_loss[14]))
+        for i in range(15, n):
+            avg_gain[i] = (avg_gain[i - 1] * 13.0 + gain[i]) / 14.0
+            avg_loss[i] = (avg_loss[i - 1] * 13.0 + loss[i]) / 14.0
+            rsi14[i] = 100.0 if avg_loss[i] == 0 else 100.0 - (100.0 / (1.0 + avg_gain[i] / avg_loss[i]))
+    df["RSI_14"] = rsi14
+
+    # Wilder's ATR 14
+    tr = np.zeros(n)
+    tr[0] = high_arr[0] - low_arr[0]
+    for i in range(1, n):
+        tr[i] = max(
+            high_arr[i] - low_arr[i],
+            abs(high_arr[i] - close_arr[i - 1]),
+            abs(low_arr[i] - close_arr[i - 1]),
+        )
+    atr14 = np.full(n, np.nan)
+    if n > 14:
+        atr14[14] = np.mean(tr[1:15])
+        for i in range(15, n):
+            atr14[i] = (atr14[i - 1] * 13.0 + tr[i]) / 14.0
+    else:
+        atr14[:] = np.mean(tr)
+    df["ATR_14"] = atr14
+    return df
+
+
+def compute_dashboard_metrics(hsh: dict, df: pd.DataFrame, factor: float = DEFAULT_FACTOR) -> dict:
+    """คำนวณทุกช่องบน Dashboard ให้ตรงกับไฟล์ Excel 100%"""
+    now_bkk = datetime.now(BKK_TZ)
+    is_weekend = now_bkk.weekday() in (5, 6)
+    status = "WEEKEND CLOSED" if is_weekend else "MARKET OPEN"
+
+    sell = hsh["sell"]
+    buyback = hsh["buy"]
+    spread = sell - buyback if sell > 0 else 0
+
+    latest = df.iloc[-1]
+    prev_bar = df.iloc[-2] if len(df) >= 2 else latest
+
+    xau_usd = float(latest["xau_close"])
+    usd_thb = float(latest["usd_thb"])
+    bar_o = float(latest["Open_THB"])
+    bar_h = float(latest["High_THB"])
+    bar_l = float(latest["Low_THB"])
+    bar_c = float(latest["Close_THB"])
+
+    bar_change_pct = ((bar_c - bar_o) / bar_o * 100.0) if bar_o else 0.0
+    thb_change_pct = ((usd_thb - float(prev_bar["usd_thb"])) / float(prev_bar["usd_thb"]) * 100.0) if prev_bar["usd_thb"] else 0.0
+
+    # โมเดลราคา & ค่าชดเชยพรีเมียมเงินบาท (C4, C6, C7)
+    raw_model = round(xau_usd * usd_thb * factor, -1)
+    suggest_adj = (sell - raw_model) if sell > 0 else 0.0
+    est_sell = round((xau_usd * usd_thb * factor) + suggest_adj, -1)
+    basis = (sell - est_sell) if sell > 0 else 0.0
+
+    # Prev Day High / Low / Close (C17, E17, C18)
+    latest_date = df.index[-1].date()
+    prev_days = df[df.index.date < latest_date]
+    if len(prev_days) > 0:
+        prev_d_date = prev_days.index[-1].date()
+        prev_day_df = prev_days[prev_days.index.date == prev_d_date]
+        prev_d_high = float(prev_day_df["High_THB"].max())
+        prev_d_low = float(prev_day_df["Low_THB"].min())
+        prev_d_close = float(prev_day_df["Close_THB"].iloc[-1])
+    else:
+        prev_d_high, prev_d_low, prev_d_close = bar_h, bar_l, bar_c
+
+    change_vs_prev = (sell - prev_d_close) if sell > 0 else 0.0
+
+    # Indicators (C14, E14, C15, E15, C16, E16)
+    ema21 = round(float(latest["EMA_21"]))
+    ema50 = round(float(latest["EMA_50"]))
+    ema200 = round(float(latest["EMA_200"]))
+    rsi14 = round(float(latest["RSI_14"]), 2)
+    atr14 = round(float(latest["ATR_14"]))
+    volatility = "HIGH" if atr14 > 500 else ("LOW" if atr14 < 200 else "NORMAL")
+
+    # Trend & Regime (C12, E12, C13, E13)
+    model_unadj = est_sell - suggest_adj
+    if model_unadj > ema21 and ema21 > ema50:
+        h1_confirmed = "BULL"
+    elif model_unadj < ema21 and ema21 < ema50:
+        h1_confirmed = "BEAR"
+    else:
+        h1_confirmed = "MIXED"
+
+    if model_unadj > ema200:
+        d1_trend = "BULL"
+    elif model_unadj < ema200:
+        d1_trend = "BEAR"
+    else:
+        d1_trend = "MIXED"
+
+    local_trend = h1_confirmed
+    if h1_confirmed == "BULL" and d1_trend == "BULL":
+        regime = "BULL TREND"
+    elif h1_confirmed == "BEAR" and d1_trend == "BEAR":
+        regime = "BEAR TREND"
+    elif (h1_confirmed == "BULL" and d1_trend == "BEAR") or (h1_confirmed == "BEAR" and d1_trend == "BULL"):
+        regime = "H1/D1 CONFLICT"
+    else:
+        regime = "MIXED / TRANSITION"
+
+    # Swing Range & Fibonacci 240 bars (E18, C19, E19, C20)
+    sub_240 = df.tail(240)
+    range_high = float(sub_240["High_THB"].max())
+    range_low = float(sub_240["Low_THB"].min())
+    idx_h = int(np.where(sub_240["High_THB"].values == range_high)[0][0])
+    idx_l = int(np.where(sub_240["Low_THB"].values == range_low)[0][0])
+    is_up = idx_h >= idx_l
+
+    if is_up:
+        fib_382 = round(range_high - (range_high - range_low) * 0.382, -1)
+        fib_500 = round(range_high - (range_high - range_low) * 0.500, -1)
+        fib_618 = round(range_high - (range_high - range_low) * 0.618, -1)
+        fib_dir = "(UP)"
+    else:
+        fib_382 = round(range_low + (range_high - range_low) * 0.382, -1)
+        fib_500 = round(range_low + (range_high - range_low) * 0.500, -1)
+        fib_618 = round(range_low + (range_high - range_low) * 0.618, -1)
+        fib_dir = "(DN)"
+
+    fib_382_500_str = f"{fib_382:,.0f} / {fib_500:,.0f} {fib_dir}"
+
+    # Setup & Trade Plan (E20, B21, C21, E21, C22, E22)
+    if h1_confirmed == "BULL" and d1_trend == "BULL" and rsi14 > 50:
+        setup = "BUY SETUP"
+    elif h1_confirmed == "BULL" and d1_trend == "MIXED" and rsi14 > 55:
+        setup = "SWING BUY"
+    elif h1_confirmed == "BEAR" and d1_trend == "BEAR" and rsi14 < 50:
+        setup = "SELL SETUP"
+    elif h1_confirmed == "BEAR" and d1_trend == "MIXED" and rsi14 < 45:
+        setup = "SWING SELL"
+    else:
+        setup = "WAIT"
+
+    bear_score = (1 if h1_confirmed == "BEAR" else 0) + (1 if d1_trend == "BEAR" else 0) + (1 if model_unadj < ema21 else 0)
+    bull_score = (1 if h1_confirmed == "BULL" else 0) + (1 if d1_trend == "BULL" else 0) + (1 if model_unadj > ema21 else 0)
+
+    if setup in ("SELL SETUP", "SWING SELL") or (setup == "WAIT" and bear_score > bull_score):
+        plan = "PLAN SHORT"
+    else:
+        plan = "PLAN LONG"
+
+    entry = sell if sell > 0 else est_sell
+    sub_10 = df.tail(10)
+    high_10 = float(sub_10["High_THB"].max())
+    low_10 = float(sub_10["Low_THB"].min())
+
+    if plan == "PLAN SHORT":
+        stop_loss = round(max(high_10 + suggest_adj + atr14 * 0.2, entry + atr14 * 1.2), -1)
+        risk_dist = abs(entry - stop_loss)
+        tp1 = round(entry - risk_dist * 1.5, -1)
+        tp2 = round(entry - risk_dist * 2.0, -1)
+    else:
+        stop_loss = round(min(low_10 + suggest_adj - atr14 * 0.2, entry - atr14 * 1.2), -1)
+        risk_dist = abs(entry - stop_loss)
+        tp1 = round(entry + risk_dist * 1.5, -1)
+        tp2 = round(entry + risk_dist * 2.0, -1)
+
+    source_time_str = df.index[-1].strftime("%d/%m %H:%M")
+
+    return {
+        "status": status,
+        "source_time": source_time_str,
+        "hsh_time": hsh["str_time"],
+        "est_sell": est_sell,
+        "change_vs_prev": change_vs_prev,
+        "gold_now_sell": sell,
+        "buyback": buyback,
+        "basis_vs_model": basis,
+        "spread": spread,
+        "suggest_thb_adj": suggest_adj,
+        "factor": factor,
+        "bar_o": bar_o,
+        "bar_h": bar_h,
+        "bar_l": bar_l,
+        "bar_c": bar_c,
+        "xau_usd": round(xau_usd, 2),
+        "bar_change_pct": round(bar_change_pct, 2),
+        "usd_thb": round(usd_thb, 2),
+        "thb_change_pct": round(thb_change_pct, 2),
+        "h1_confirmed": h1_confirmed,
+        "d1_trend": d1_trend,
+        "local_trend": local_trend,
+        "regime": regime,
+        "ema21": ema21,
+        "ema50": ema50,
+        "ema200": ema200,
+        "rsi14": rsi14,
+        "atr14": atr14,
+        "volatility": volatility,
+        "prev_d_high": prev_d_high,
+        "prev_d_low": prev_d_low,
+        "prev_d_close": prev_d_close,
+        "range_high": range_high,
+        "range_low": range_low,
+        "fib_382_500": fib_382_500_str,
+        "fib_618": fib_618,
+        "setup": setup,
+        "plan": plan,
+        "entry": entry,
+        "stop_loss": stop_loss,
+        "tp1": tp1,
+        "tp2": tp2,
+        "default_capital": DEFAULT_CAPITAL,
+        "default_risk_pct": DEFAULT_RISK_PCT,
+        "error": None,
+    }
+
+
+def refresh_all_data(force_history: bool = False):
+    global cached_history_df, last_history_fetch_ts, dashboard_state
+    now_ts = time.time()
+
+    hsh = fetch_hsh_price()
+    if force_history or cached_history_df is None or (now_ts - last_history_fetch_ts > 300):
+        cached_history_df = build_calc_history(DEFAULT_FACTOR)
+        last_history_fetch_ts = now_ts
+
+    metrics = compute_dashboard_metrics(hsh, cached_history_df, DEFAULT_FACTOR)
+    with state_lock:
+        dashboard_state.update(metrics)
+    return metrics
+
+
+def background_worker():
+    last_alert_setup = "WAIT"
     while True:
         try:
-            res = requests.get("https://apicheckpricev3.huasengheng.com/api/Values/GetPrice", timeout=5)
-            if res.status_code == 200:
-                data = res.json()
-                item = data[0] if isinstance(data, list) and len(data) > 0 else (data if isinstance(data, dict) else {})
-
-                sell_raw = item.get("Sell965") or item.get("Sell") or item.get("sell") or item.get("sellPrice") or 0
-                buy_raw = item.get("Buy965") or item.get("Buy") or item.get("buy") or item.get("buyPrice") or 0
-                
-                sell_price = parse_price(sell_raw)
-                buy_price = parse_price(buy_raw)
-                
-                now = datetime.now()
-                now_ts = int(now.timestamp())
-
-                latest_price_data["sell_price"] = sell_price
-                latest_price_data["buy_price"] = buy_price
-                latest_price_data["last_updated"] = now.strftime("%H:%M:%S")
-
-                # เช็กว่าเป็นวันเสาร์ (5) หรือ อาทิตย์ (6) หรือไม่
-		is_weekend = now.weekday() in [5, 6]
-
-		# บันทึกราคาเฉพาะวันจันทร์ - ศุกร์ เท่านั้น
-		if sell_price > 0 and not is_weekend:
-    		raw_ticks.append({"time": now_ts, "price": sell_price})
-                    
-                    df_ticks = pd.DataFrame(raw_ticks)
-                    df_ticks['datetime'] = pd.to_datetime(df_ticks['time'], unit='s')
-                    df_ticks.set_index('datetime', inplace=True)
-                    
-                    df_1h = calc_indicators(df_ticks['price'].resample('1h').ohlc().dropna())
-                    df_4h = calc_indicators(df_ticks['price'].resample('4h').ohlc().dropna())
-                    df_1d = calc_indicators(df_ticks['price'].resample('1D').ohlc().dropna())
-                    
-                    ohlc_candles["1h"] = to_chart_data(df_1h)
-                    ohlc_candles["4h"] = to_chart_data(df_4h)
-                    ohlc_candles["1d"] = to_chart_data(df_1d)
-
-                    b_1h = get_tf_bias(df_1h)
-                    b_4h = get_tf_bias(df_4h)
-                    b_1d = get_tf_bias(df_1d)
-
-                    current_signal = "WAIT"
-                    if b_1h == 1 and b_4h == 1 and b_1d == 1:
-                        current_signal = "BUY"
-                    elif b_1h == -1 and b_4h == -1 and b_1d == -1:
-                        current_signal = "SELL"
-
-                    latest_price_data["signal"] = current_signal
-                    
-                    def fmt_bias(b): return "BULL" if b == 1 else ("BEAR" if b == -1 else "MIXED")
-                    latest_price_data["score"] = f"1h: {fmt_bias(b_1h)} | 4h: {fmt_bias(b_4h)} | 1d: {fmt_bias(b_1d)}"
-
-                    if current_signal != last_signal and current_signal != "WAIT":
-                        rsi_val = df_1h.iloc[-1].get('rsi', 0) if len(df_1h) > 0 else 0
-                        msg = f"🔔 [Gold Now Alert]\nสัญญาณ: {current_signal} (สอดคล้อง 1H, 4H, 1D)\nราคาขายออก: {sell_price:,.0f} บาท\nRSI 1h: {rsi_val:.1f}\nเวลา: {now.strftime('%H:%M:%S')}"
-                        send_telegram_alert(msg)
-                        last_signal = current_signal
-
+            metrics = refresh_all_data(force_history=False)
+            setup = metrics["setup"]
+            if setup != last_alert_setup and setup != "WAIT":
+                msg = (
+                    f"🔔 [Gold Now 96.5% Alert]\n"
+                    f"สัญญาณ: {setup} ({metrics['plan']})\n"
+                    f"ขายออก: {metrics['gold_now_sell']:,.0f} | รับซื้อคืน: {metrics['buyback']:,.0f}\n"
+                    f"Regime: {metrics['regime']} | RSI(1H): {metrics['rsi14']:.2f}\n"
+                    f"SL: {metrics['stop_loss']:,.0f} | TP1: {metrics['tp1']:,.0f}\n"
+                    f"เวลา: {datetime.now(BKK_TZ).strftime('%d/%m %H:%M:%S')}"
+                )
+                send_telegram_alert(msg)
+                last_alert_setup = setup
         except Exception as e:
-            print(f"Error fetching HSH API: {e}")
+            print(f"[Worker Error] {e}")
+            with state_lock:
+                dashboard_state["error"] = str(e)
+        time.sleep(15)
 
-        time.sleep(5)
 
-threading.Thread(target=fetch_hsh_api, daemon=True).start()
+if os.environ.get("DISABLE_WORKER") != "1":
+    threading.Thread(target=background_worker, daemon=True).start()
+
 
 @app.route("/")
 def index():
     return render_template("index.html")
 
-@app.route("/api/candles")
-def get_candles():
-    tf = request.args.get('tf', '1h')
-    return jsonify(ohlc_candles.get(tf, ohlc_candles["1h"]))
 
-@app.route("/api/live")
-def get_live():
-    return jsonify(latest_price_data)
+@app.route("/api/dashboard")
+def api_dashboard():
+    force = request.args.get("force") == "1"
+    if force:
+        try:
+            refresh_all_data(force_history=True)
+        except Exception as e:
+            with state_lock:
+                dashboard_state["error"] = str(e)
+    with state_lock:
+        return jsonify(dict(dashboard_state))
+
 
 if __name__ == "__main__":
-    import os
     port = int(os.environ.get("PORT", 5000))
     app.run(host="0.0.0.0", port=port, debug=False)
