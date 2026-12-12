@@ -556,9 +556,48 @@ def background_worker():
                 tp = metrics.get("two_phase", {})
                 p1 = tp.get("phase1", {})
                 p2 = tp.get("phase2", {})
-                msg = (
-                    f"🔔 [Gold Now 96.5% 2-Phase Alert]\n"
-                    f"สัญญาณ: {setup} ({metrics['plan']})\n"
-                    f"ขายออก: {metrics['gold_now_sell']:,.0f} | รับซื้อคืน: {metrics['buyback']:,.0f}\n"
-                    f"Regime: {metrics['regime']} | RSI(1H): {metrics['rsi14']:.2f}\n"
-                    f"📌 เฟส 1
+                now_str = datetime.now(BKK_TZ).strftime("%d/%m %H:%M:%S")
+                lines = [
+                    "[Gold Now 96.5% 2-Phase Alert]",
+                    f"สัญญาณ: {setup} ({metrics['plan']})",
+                    f"ขายออก: {metrics['gold_now_sell']:,.0f} | รับซื้อคืน: {metrics['buyback']:,.0f}",
+                    f"Regime: {metrics['regime']} | RSI(1H): {metrics['rsi14']:.2f}",
+                    f"เฟส 1: ไม้ 1 @ {p1.get('grid1_entry', 0):,.0f} | ไม้ 2 @ {p1.get('grid2_entry', 0):,.0f}",
+                    f"เป้า BB ไม้ 1: {p1.get('grid1_tp_buyback', '-')} | ขายรวบ: {p1.get('sell_all_buyback', '-')}",
+                    f"ปลดล็อกเฟส 2 ต่ำกว่า: {p2.get('trigger_below', 0):,.0f} (ไม้ 3 @ {p2.get('grid3_entry', 0):,.0f})",
+                    f"เวลา: {now_str}",
+                ]
+                send_telegram_alert(chr(10).join(lines))
+                last_alert_setup = setup
+        except Exception as e:
+            print(f"[Worker Error] {e}")
+            with state_lock:
+                dashboard_state["error"] = str(e)
+        time.sleep(15)
+
+
+if os.environ.get("DISABLE_WORKER") != "1":
+    threading.Thread(target=background_worker, daemon=True).start()
+
+
+@app.route("/")
+def index():
+    return render_template("index.html")
+
+
+@app.route("/api/dashboard")
+def api_dashboard():
+    force = request.args.get("force") == "1"
+    if force:
+        try:
+            refresh_all_data(force_history=True)
+        except Exception as e:
+            with state_lock:
+                dashboard_state["error"] = str(e)
+    with state_lock:
+        return jsonify(dict(dashboard_state))
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", 5000))
+    app.run(host="0.0.0.0", port=port, debug=False)
