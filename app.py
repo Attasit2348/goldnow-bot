@@ -17,7 +17,7 @@ TELEGRAM_BOT_TOKEN = os.environ.get(
 )
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "6713234903")
 DEFAULT_FACTOR = float(os.environ.get("GOLD_FACTOR", "0.4735"))
-DEFAULT_CAPITAL = float(os.environ.get("DEFAULT_CAPITAL", "65000"))
+DEFAULT_CAPITAL = float(os.environ.get("DEFAULT_CAPITAL", "65619.75"))
 DEFAULT_RISK_PCT = float(os.environ.get("DEFAULT_RISK_PCT", "2.0"))
 
 BKK_TZ = timezone(timedelta(hours=7))
@@ -70,15 +70,115 @@ dashboard_state = {
     "fib_382_500": "-",
     "fib_618": 0,
     "setup": "WAIT",
-    "plan": "PLAN LONG",
+    "plan": "2-PHASE BUY",
     "entry": 0,
     "stop_loss": 0,
     "tp1": 0,
     "tp2": 0,
+    "two_phase": {},
     "default_capital": DEFAULT_CAPITAL,
     "default_risk_pct": DEFAULT_RISK_PCT,
     "error": None,
 }
+
+
+def round_gold(price: float) -> int:
+    """ปัดเศษราคาทองคำแท่งเป็นหลัก 10 บาท"""
+    return int(round(price / 10.0) * 10)
+
+
+def build_two_phase_plan(
+    sell_price: float,
+    buyback_price: float,
+    spread: float,
+    regime: str,
+    rsi_1h: float,
+    atr_1h: float,
+    ema21_1h: float,
+    ema50_1h: float,
+    ema200_1h: float,
+    prev_d_high: float,
+    prev_d_low: float,
+    bar_l_4h: float,
+    fib382: float,
+    fib500: float,
+    fib618: float,
+    range_low: float,
+    total_capital: float = DEFAULT_CAPITAL,
+    is_major_news: bool = False,
+) -> dict:
+    """คำนวณแผนเข้าซื้อ-ทำกำไร เฟส 1 (ไม้ 1-2) และเงินสำรองแก้เกม เฟส 2 (ไม้ 3-4)"""
+    spread = spread if spread > 0 else 80.0
+    g1_cap, g2_cap, g3_cap = 10000.00, 10000.00, 20000.00
+    g4_cap = round(max(0.0, total_capital - (g1_cap + g2_cap + g3_cap)), 2)
+
+    now_bkk = datetime.now(BKK_TZ)
+    is_friday_afternoon = (now_bkk.weekday() == 4 and now_bkk.hour >= 16)
+    fast_close_mode = is_major_news or is_friday_afternoon
+
+    rsi_extreme = rsi_1h > 65.0
+    min_gap = max(280, round_gold(0.75 * atr_1h))
+
+    if "BEAR" in str(regime).upper() and rsi_1h < 30.0:
+        g1_entry = round_gold(min(bar_l_4h, prev_d_low))
+        raw_g2 = round_gold(min(fib500, ema200_1h))
+        g2_entry = min(raw_g2, g1_entry - max(260, round_gold(0.7 * atr_1h)))
+        first_resist = min(ema21_1h, ema50_1h)
+    else:
+        g1_entry = round_gold(ema21_1h)
+        raw_g2 = round_gold(min(ema50_1h, fib382))
+        g2_entry = min(raw_g2, g1_entry - min_gap)
+        first_resist = prev_d_high if prev_d_high > g1_entry else ema200_1h
+
+    if fast_close_mode:
+        g1_tp_bb_min, g1_tp_bb_max = g1_entry + 180, g1_entry + 240
+    else:
+        resist_cap = round_gold(first_resist - 30) - int(spread)
+        g1_tp_bb_min = g1_entry + 260
+        g1_tp_bb_max = max(g1_tp_bb_min + 40, min(g1_entry + 340, resist_cap))
+
+    w1 = g1_cap / g1_entry
+    w2 = g2_cap / g2_entry
+    w12 = w1 + w2
+    be12_bb = (g1_cap + g2_cap) / w12
+    be12_board = be12_bb + spread
+
+    p2_trigger_price = g2_entry - max(750, round_gold(1.75 * atr_1h))
+    g3_entry = round_gold(min(fib618, p2_trigger_price))
+    g4_entry = round_gold(min(range_low, g3_entry - round_gold(1.5 * atr_1h)))
+
+    w123 = w12 + (g3_cap / g3_entry)
+    be123_bb = (g1_cap + g2_cap + g3_cap) / w123
+
+    w1234 = w123 + (g4_cap / g4_entry)
+    be1234_bb = total_capital / w1234
+
+    return {
+        "mode": "FAST_CLOSE" if fast_close_mode else "STANDARD_2PHASE",
+        "block_new_buy": rsi_extreme or fast_close_mode,
+        "phase1": {
+            "grid1_entry": g1_entry,
+            "grid1_cap": g1_cap,
+            "grid1_tp_buyback": f"{g1_tp_bb_min:,} - {g1_tp_bb_max:,}",
+            "grid2_entry": g2_entry,
+            "grid2_cap": g2_cap,
+            "gap": g1_entry - g2_entry,
+            "be_d10_buyback": round(be12_bb, 2),
+            "be_e10_board": round(be12_board, 2),
+            "sell_all_buyback": f"{round_gold(be12_bb + 300):,} - {round_gold(be12_bb + 360):,}",
+        },
+        "phase2": {
+            "unlocked": (sell_price <= p2_trigger_price) and (rsi_1h >= 30.0),
+            "trigger_below": p2_trigger_price,
+            "grid3_entry": g3_entry,
+            "grid3_cap": g3_cap,
+            "be123_d10_buyback": round(be123_bb, 2),
+            "sell_all_123_buyback": f"{round_gold(be123_bb + 100):,} - {round_gold(be123_bb + 150):,}",
+            "grid4_entry": g4_entry,
+            "grid4_cap": g4_cap,
+            "be1234_d10_buyback": round(be1234_bb, 2),
+        },
+    }
 
 
 def send_telegram_alert(message: str):
@@ -240,14 +340,14 @@ def build_calc_history(factor: float = DEFAULT_FACTOR) -> pd.DataFrame:
 
 
 def compute_dashboard_metrics(hsh: dict, df: pd.DataFrame, factor: float = DEFAULT_FACTOR) -> dict:
-    """คำนวณทุกช่องบน Dashboard ให้ตรงกับไฟล์ Excel 100%"""
+    """คำนวณทุกช่องบน Dashboard ให้ตรงกับไฟล์ Excel และคู่มือเทรด 2 เฟส"""
     now_bkk = datetime.now(BKK_TZ)
     is_weekend = now_bkk.weekday() in (5, 6)
     status = "WEEKEND CLOSED" if is_weekend else "MARKET OPEN"
 
     sell = hsh["sell"]
     buyback = hsh["buy"]
-    spread = sell - buyback if sell > 0 else 0
+    spread = sell - buyback if sell > 0 else 80
 
     latest = df.iloc[-1]
     prev_bar = df.iloc[-2] if len(df) >= 2 else latest
@@ -337,7 +437,7 @@ def compute_dashboard_metrics(hsh: dict, df: pd.DataFrame, factor: float = DEFAU
 
     fib_382_500_str = f"{fib_382:,.0f} / {fib_500:,.0f} {fib_dir}"
 
-    # Setup & Trade Plan (E20, B21, C21, E21, C22, E22)
+    # Setup & Two-Phase Trade Plan (ตามคู่มือ 2 เฟส)
     if h1_confirmed == "BULL" and d1_trend == "BULL" and rsi14 > 50:
         setup = "BUY SETUP"
     elif h1_confirmed == "BULL" and d1_trend == "MIXED" and rsi14 > 55:
@@ -349,29 +449,35 @@ def compute_dashboard_metrics(hsh: dict, df: pd.DataFrame, factor: float = DEFAU
     else:
         setup = "WAIT"
 
-    bear_score = (1 if h1_confirmed == "BEAR" else 0) + (1 if d1_trend == "BEAR" else 0) + (1 if model_unadj < ema21 else 0)
-    bull_score = (1 if h1_confirmed == "BULL" else 0) + (1 if d1_trend == "BULL" else 0) + (1 if model_unadj > ema21 else 0)
+    current_sell = sell if sell > 0 else est_sell
+    current_buyback = buyback if buyback > 0 else (current_sell - spread)
+    bar_l_4h = float(df["Low_THB"].tail(4).min())
 
-    if setup in ("SELL SETUP", "SWING SELL") or (setup == "WAIT" and bear_score > bull_score):
-        plan = "PLAN SHORT"
-    else:
-        plan = "PLAN LONG"
+    two_phase = build_two_phase_plan(
+        sell_price=current_sell,
+        buyback_price=current_buyback,
+        spread=spread,
+        regime=h1_confirmed,
+        rsi_1h=rsi14,
+        atr_1h=atr14,
+        ema21_1h=ema21,
+        ema50_1h=ema50,
+        ema200_1h=ema200,
+        prev_d_high=prev_d_high,
+        prev_d_low=prev_d_low,
+        bar_l_4h=bar_l_4h,
+        fib382=fib_382,
+        fib500=fib_500,
+        fib618=fib_618,
+        range_low=range_low,
+        total_capital=DEFAULT_CAPITAL,
+    )
 
-    entry = sell if sell > 0 else est_sell
-    sub_10 = df.tail(10)
-    high_10 = float(sub_10["High_THB"].max())
-    low_10 = float(sub_10["Low_THB"].min())
-
-    if plan == "PLAN SHORT":
-        stop_loss = round(max(high_10 + suggest_adj + atr14 * 0.2, entry + atr14 * 1.2), -1)
-        risk_dist = abs(entry - stop_loss)
-        tp1 = round(entry - risk_dist * 1.5, -1)
-        tp2 = round(entry - risk_dist * 2.0, -1)
-    else:
-        stop_loss = round(min(low_10 + suggest_adj - atr14 * 0.2, entry - atr14 * 1.2), -1)
-        risk_dist = abs(entry - stop_loss)
-        tp1 = round(entry + risk_dist * 1.5, -1)
-        tp2 = round(entry + risk_dist * 2.0, -1)
+    plan = "2-PHASE BUY" if not two_phase["block_new_buy"] else "WAIT / FAST CLOSE"
+    entry = two_phase["phase1"]["grid1_entry"]
+    stop_loss = two_phase["phase2"]["trigger_below"]
+    tp1 = entry + 260 + int(spread)
+    tp2 = entry + 340 + int(spread)
 
     source_time_str = df.index[-1].strftime("%d/%m %H:%M")
 
@@ -418,6 +524,7 @@ def compute_dashboard_metrics(hsh: dict, df: pd.DataFrame, factor: float = DEFAU
         "stop_loss": stop_loss,
         "tp1": tp1,
         "tp2": tp2,
+        "two_phase": two_phase,
         "default_capital": DEFAULT_CAPITAL,
         "default_risk_pct": DEFAULT_RISK_PCT,
         "error": None,
@@ -446,45 +553,12 @@ def background_worker():
             metrics = refresh_all_data(force_history=False)
             setup = metrics["setup"]
             if setup != last_alert_setup and setup != "WAIT":
+                tp = metrics.get("two_phase", {})
+                p1 = tp.get("phase1", {})
+                p2 = tp.get("phase2", {})
                 msg = (
-                    f"🔔 [Gold Now 96.5% Alert]\n"
+                    f"🔔 [Gold Now 96.5% 2-Phase Alert]\n"
                     f"สัญญาณ: {setup} ({metrics['plan']})\n"
                     f"ขายออก: {metrics['gold_now_sell']:,.0f} | รับซื้อคืน: {metrics['buyback']:,.0f}\n"
                     f"Regime: {metrics['regime']} | RSI(1H): {metrics['rsi14']:.2f}\n"
-                    f"SL: {metrics['stop_loss']:,.0f} | TP1: {metrics['tp1']:,.0f}\n"
-                    f"เวลา: {datetime.now(BKK_TZ).strftime('%d/%m %H:%M:%S')}"
-                )
-                send_telegram_alert(msg)
-                last_alert_setup = setup
-        except Exception as e:
-            print(f"[Worker Error] {e}")
-            with state_lock:
-                dashboard_state["error"] = str(e)
-        time.sleep(15)
-
-
-if os.environ.get("DISABLE_WORKER") != "1":
-    threading.Thread(target=background_worker, daemon=True).start()
-
-
-@app.route("/")
-def index():
-    return render_template("index.html")
-
-
-@app.route("/api/dashboard")
-def api_dashboard():
-    force = request.args.get("force") == "1"
-    if force:
-        try:
-            refresh_all_data(force_history=True)
-        except Exception as e:
-            with state_lock:
-                dashboard_state["error"] = str(e)
-    with state_lock:
-        return jsonify(dict(dashboard_state))
-
-
-if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 5000))
-    app.run(host="0.0.0.0", port=port, debug=False)
+                    f"📌 เฟส 1
