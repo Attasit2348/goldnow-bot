@@ -3,1032 +3,759 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <meta name="theme-color" content="#0f172a" />
-  <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>TH GOLD 96.5% | Gold Now Mobile Dashboard</title>
+  <title>TH GOLD 96.5% | Gold Now 2-Phase</title>
   <style>
     :root {
-      --bg-body: #0b1120;
-      --bg-card: #131c31;
-      --bg-cell: #18233c;
-      --bg-input: #0e3a53;
-      --border: #263450;
-      --text-main: #f1f5f9;
-      --text-muted: #94a3b8;
-      --amber: #f59e0b;
-      --orange-hdr: #c2410c;
+      --bg-main: #090e1a;
+      --bg-card: #111827;
+      --bg-cell: #182234;
+      --border-card: #1f2937;
+      --header-grad: linear-gradient(90deg, #c2410c 0%, #ea580c 100%);
+      --header-p2: linear-gradient(90deg, #991b1b 0%, #dc2626 100%);
+      --text-main: #f3f4f6;
+      --text-muted: #9ca3af;
       --cyan: #38bdf8;
-      --emerald: #22c55e;
-      --coral: #f87171;
-      --purple: #c084fc;
-      --yellow: #facc15;
+      --green: #22c55e;
+      --red: #ef4444;
+      --amber: #f59e0b;
     }
 
     * {
       box-sizing: border-box;
       margin: 0;
       padding: 0;
-      -webkit-tap-highlight-color: transparent;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans Thai", sans-serif;
     }
 
     body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans Thai", sans-serif;
-      background-color: var(--bg-body);
+      background-color: var(--bg-main);
       color: var(--text-main);
-      font-size: 14px;
-      line-height: 1.4;
-      padding-bottom: 78px;
+      padding-bottom: 64px;
+      font-size: 13px;
     }
 
-    /* Top Header */
+    /* Top Bar */
     .topbar {
       position: sticky;
       top: 0;
       z-index: 50;
-      background: linear-gradient(180deg, #0f172a 0%, #131c31 100%);
-      border-bottom: 1px solid var(--border);
+      background: #0d1424;
+      border-bottom: 1px solid #1e293b;
       padding: 10px 14px;
       display: flex;
-      align-items: center;
       justify-content: space-between;
-      gap: 8px;
+      align-items: center;
     }
 
-    .brand {
-      display: flex;
-      flex-direction: column;
-    }
-
-    .brand-title {
-      font-size: 15px;
-      font-weight: 800;
-      color: var(--yellow);
+    .topbar-title {
+      font-weight: 700;
+      font-size: 14px;
+      color: #fbbf24;
       letter-spacing: 0.3px;
     }
 
-    .brand-sub {
+    .topbar-sub {
       font-size: 11px;
       color: var(--text-muted);
     }
 
-    .refresh-btn {
+    .btn-refresh {
       background: #1e293b;
       color: var(--cyan);
       border: 1px solid #334155;
-      border-radius: 10px;
-      padding: 7px 12px;
-      font-size: 12px;
-      font-weight: 700;
+      border-radius: 6px;
+      padding: 5px 10px;
+      font-size: 11px;
+      font-weight: 600;
       cursor: pointer;
-      display: flex;
-      align-items: center;
-      gap: 5px;
-      transition: 0.15s;
     }
 
-    .refresh-btn:active {
-      transform: scale(0.96);
-      background: #334155;
-    }
-
-    .refresh-btn.spinning .icon-spin {
-      display: inline-block;
-      animation: spin 0.8s linear infinite;
-    }
-
-    @keyframes spin {
-      100% { transform: rotate(360deg); }
+    .btn-refresh:active {
+      opacity: 0.7;
     }
 
     .container {
-      max-width: 540px;
+      max-width: 720px;
       margin: 0 auto;
-      padding: 10px 12px;
+      padding: 10px;
       display: flex;
       flex-direction: column;
       gap: 10px;
     }
 
-    .error-banner {
-      display: none;
-      background: rgba(239, 68, 68, 0.15);
-      border: 1px solid var(--coral);
-      color: #fecaca;
-      padding: 8px 12px;
-      border-radius: 10px;
-      font-size: 12px;
-    }
-
-    /* Section Card */
+    /* Cards */
     .card {
       background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: 14px;
+      border: 1px solid var(--border-card);
+      border-radius: 8px;
       overflow: hidden;
-      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
     }
 
     .card-header {
-      background: linear-gradient(90deg, #9a3412 0%, #c2410c 100%);
+      background: var(--header-grad);
       color: #fff;
-      font-size: 12px;
-      font-weight: 800;
-      letter-spacing: 0.5px;
-      padding: 7px 12px;
+      font-weight: 700;
+      font-size: 11.5px;
+      padding: 6px 10px;
       display: flex;
       justify-content: space-between;
       align-items: center;
+      letter-spacing: 0.3px;
     }
 
-    .card-header span.sub-tag {
-      font-size: 11px;
-      font-weight: 600;
-      opacity: 0.9;
+    .card-header.p2-header {
+      background: var(--header-p2);
     }
 
-    /* 2-Column Metric Grid */
-    .metric-grid {
+    .grid-2 {
       display: grid;
       grid-template-columns: 1fr 1fr;
-      gap: 1px;
-      background: var(--border);
+      gap: 6px;
+      padding: 8px;
     }
 
-    .metric-cell {
+    .cell {
       background: var(--bg-cell);
-      padding: 9px 11px;
-      display: flex;
-      flex-direction: column;
-      justify-content: center;
+      border-radius: 6px;
+      padding: 7px 9px;
+      border: 1px solid rgba(255, 255, 255, 0.04);
     }
 
-    .metric-cell.highlight-bg {
-      background: #142a3d;
+    .cell.full {
+      grid-column: span 2;
     }
 
-    .metric-label {
-      font-size: 10.5px;
-      font-weight: 700;
+    .lbl {
+      font-size: 10px;
       color: var(--text-muted);
       text-transform: uppercase;
-      letter-spacing: 0.3px;
-      margin-bottom: 2px;
+      margin-bottom: 3px;
+      display: flex;
+      justify-content: space-between;
     }
 
-    .metric-value {
-      font-size: 15px;
-      font-weight: 800;
-      color: var(--text-main);
+    .val {
+      font-size: 14px;
+      font-weight: 700;
       font-variant-numeric: tabular-nums;
+      color: var(--cyan);
     }
 
-    .metric-value.lg {
-      font-size: 19px;
+    .val.lg {
+      font-size: 17px;
+      color: #fbbf24;
     }
 
-    .metric-value.sm {
-      font-size: 13px;
-    }
+    .val.green { color: var(--green); }
+    .val.red { color: var(--red); }
+    .val.amber { color: var(--amber); }
+    .val.white { color: #ffffff; }
 
-    /* Color Helpers */
-    .c-yellow { color: var(--yellow) !important; }
-    .c-cyan { color: var(--cyan) !important; }
-    .c-green { color: var(--emerald) !important; }
-    .c-red { color: var(--coral) !important; }
-    .c-amber { color: var(--amber) !important; }
-    .c-purple { color: var(--purple) !important; }
-    .c-muted { color: var(--text-muted) !important; }
-
-    /* Badge Pills */
     .badge {
       display: inline-block;
-      padding: 2px 8px;
+      padding: 2px 7px;
+      border-radius: 4px;
+      font-size: 10.5px;
+      font-weight: 700;
+    }
+
+    .bg-green { background: rgba(34, 197, 94, 0.18); color: #4ade80; border: 1px solid rgba(34, 197, 94, 0.35); }
+    .bg-red { background: rgba(239, 68, 68, 0.18); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.35); }
+    .bg-amber { background: rgba(245, 158, 11, 0.18); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.35); }
+    .bg-cyan { background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.3); }
+
+    .banner-alert {
+      margin: 8px 8px 0 8px;
+      padding: 7px 10px;
       border-radius: 6px;
-      font-size: 12px;
-      font-weight: 800;
-      width: fit-content;
-    }
-    .badge-bull { background: rgba(34, 197, 94, 0.18); color: var(--emerald); border: 1px solid rgba(34, 197, 94, 0.4); }
-    .badge-bear { background: rgba(248, 113, 113, 0.18); color: var(--coral); border: 1px solid rgba(248, 113, 113, 0.4); }
-    .badge-mixed { background: rgba(250, 204, 21, 0.16); color: var(--yellow); border: 1px solid rgba(250, 204, 21, 0.4); }
-    .badge-open { background: rgba(34, 197, 94, 0.18); color: var(--emerald); }
-    .badge-closed { background: rgba(248, 113, 113, 0.18); color: var(--coral); }
-
-    /* Editable Inputs */
-    .num-input {
-      width: 100%;
-      background: var(--bg-input);
-      border: 1px solid #0284c7;
-      border-radius: 8px;
-      color: #38bdf8;
-      font-size: 15px;
-      font-weight: 800;
-      padding: 6px 8px;
-      outline: none;
-      font-variant-numeric: tabular-nums;
-    }
-
-    .num-input:focus {
-      border-color: var(--yellow);
-      box-shadow: 0 0 0 2px rgba(250, 204, 21, 0.25);
-    }
-
-    /* Port Check Table & Cards */
-    .port-lot-card {
-      background: var(--bg-cell);
-      border-bottom: 1px solid var(--border);
-      padding: 10px 12px;
-    }
-    .port-lot-card:last-child {
-      border-bottom: none;
-    }
-    .lot-header {
+      font-size: 11.5px;
+      font-weight: 600;
       display: flex;
       justify-content: space-between;
       align-items: center;
-      margin-bottom: 8px;
-    }
-    .lot-title {
-      font-weight: 800;
-      font-size: 13px;
-      color: var(--yellow);
-    }
-    .lot-inputs {
-      display: grid;
-      grid-template-columns: 1fr 1fr 1fr;
-      gap: 6px;
-      margin-bottom: 8px;
-    }
-    .lot-input-group label {
-      display: block;
-      font-size: 10px;
-      color: var(--text-muted);
-      margin-bottom: 2px;
-    }
-    .lot-input-group input {
-      width: 100%;
-      background: var(--bg-input);
-      border: 1px solid #0369a1;
-      border-radius: 6px;
-      color: #fff;
-      font-size: 13px;
-      font-weight: 700;
-      padding: 5px 6px;
-    }
-    .lot-stats {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 6px;
-      background: rgba(11, 17, 32, 0.55);
-      padding: 7px 8px;
-      border-radius: 8px;
-      font-size: 11.5px;
-    }
-    .lot-stat-item span {
-      display: block;
-      font-size: 10px;
-      color: var(--text-muted);
     }
 
-    /* Bottom Navigation Bar */
+    /* Port Check Inputs */
+    .input-row {
+      display: grid;
+      grid-template-columns: 1.2fr 1fr 1fr;
+      gap: 6px;
+      align-items: center;
+      background: var(--bg-cell);
+      padding: 7px 9px;
+      border-radius: 6px;
+      margin-bottom: 6px;
+    }
+
+    .input-row input {
+      width: 100%;
+      background: #0b1120;
+      border: 1px solid #334155;
+      border-radius: 5px;
+      color: #fbbf24;
+      font-weight: 700;
+      font-size: 13px;
+      padding: 6px 8px;
+      text-align: right;
+    }
+
+    .btn-group {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+
+    .btn-action {
+      flex: 1;
+      padding: 8px;
+      border-radius: 6px;
+      border: none;
+      font-weight: 700;
+      font-size: 12px;
+      cursor: pointer;
+    }
+
+    .btn-fill { background: #0284c7; color: #fff; }
+    .btn-clear { background: #334155; color: #e2e8f0; }
+
+    /* Bottom Navigation */
     .bottom-nav {
       position: fixed;
       bottom: 0;
       left: 0;
       right: 0;
-      z-index: 60;
-      background: #0f172a;
-      border-top: 1px solid var(--border);
+      background: #0d1424;
+      border-top: 1px solid #1e293b;
       display: flex;
-      height: 62px;
-      padding-bottom: env(safe-area-inset-bottom);
+      height: 52px;
+      z-index: 60;
     }
 
-    .nav-item {
+    .nav-btn {
       flex: 1;
-      background: transparent;
+      background: none;
       border: none;
       color: var(--text-muted);
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      gap: 3px;
-      font-size: 12px;
+      font-size: 12.5px;
       font-weight: 700;
       cursor: pointer;
-    }
-
-    .nav-item.active {
-      color: var(--yellow);
-      background: rgba(250, 204, 21, 0.08);
-      border-top: 2px solid var(--yellow);
-    }
-
-    .tab-pane {
-      display: none;
-    }
-    .tab-pane.active {
       display: flex;
-      flex-direction: column;
-      gap: 10px;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
     }
+
+    .nav-btn.active {
+      color: #fbbf24;
+      background: rgba(251, 191, 36, 0.08);
+      border-top: 2px solid #fbbf24;
+    }
+
+    .tab-pane { display: none; }
+    .tab-pane.active { display: flex; flex-direction: column; gap: 10px; }
   </style>
 </head>
 <body>
 
-  <!-- TOP BAR -->
-  <header class="topbar">
-    <div class="brand">
-      <div class="brand-title">TH GOLD 96.5% | Gold Now</div>
-      <div class="brand-sub" id="sub-status">กำลังเชื่อมต่อข้อมูล...</div>
+  <div class="topbar">
+    <div>
+      <div class="topbar-title">TH GOLD 96.5% | Gold Now</div>
+      <div class="topbar-sub" id="hsh-update">กำลังโหลดข้อมูล...</div>
     </div>
-    <button class="refresh-btn" id="btn-refresh" onclick="fetchDashboard(true)">
-      <span class="icon-spin">↻</span>
-      <span id="refresh-label">อัปเดต</span>
-    </button>
-  </header>
+    <button class="btn-refresh" onclick="fetchDashboard(true)">↻ รีเฟรช</button>
+  </div>
 
-  <main class="container">
-    <div class="error-banner" id="error-box"></div>
+  <div class="container">
+    <!-- TAB 1: DASHBOARD -->
+    <div id="tab-dashboard" class="tab-pane active">
 
-    <!-- ==========================================
-         TAB 1: DASHBOARD (ครบทุก 38 ช่อง + MM)
-         ========================================== -->
-    <section id="tab-dashboard" class="tab-pane active">
-
-      <!-- 1. ราคากลาง & โมเดล HSH -->
+      <!-- 1. ราคาทองคำแท่ง 96.5% -->
       <div class="card">
         <div class="card-header">
-          <span>ราคาทองคำแท่ง 96.5% & โมเดล</span>
-          <span class="sub-tag" id="hsh-time-tag">-</span>
+          <span>ราคาทองคำแท่ง 96.5% & SPREAD</span>
+          <span id="market-status" class="badge bg-amber">-</span>
         </div>
-        <div class="metric-grid">
-          <div class="metric-cell highlight-bg">
-            <div class="metric-label">GOLD NOW SELL (ขายออก)</div>
-            <div class="metric-value lg c-yellow" id="v-gold-now-sell">-</div>
+        <div class="grid-2">
+          <div class="cell">
+            <div class="lbl">GOLD NOW SELL (ราคาซื้อเข้า)</div>
+            <div class="val lg" id="gold_now_sell">-</div>
           </div>
-          <div class="metric-cell highlight-bg">
-            <div class="metric-label">BUYBACK (รับซื้อคืน)</div>
-            <div class="metric-value lg" id="v-buyback">-</div>
+          <div class="cell">
+            <div class="lbl">BUYBACK (ราคารับซื้อคืน)</div>
+            <div class="val lg white" id="buyback">-</div>
           </div>
-
-          <div class="metric-cell">
-            <div class="metric-label">EST. SELL (ราคาโมเดล)</div>
-            <div class="metric-value c-yellow" id="v-est-sell">-</div>
+          <div class="cell">
+            <div class="lbl">EST. SELL (ราคาประเมิน)</div>
+            <div class="val" id="est_sell">-</div>
           </div>
-          <div class="metric-cell">
-            <div class="metric-label">CHANGE (vs Prev Close)</div>
-            <div class="metric-value" id="v-change-prev">-</div>
+          <div class="cell">
+            <div class="lbl">CHANGE VS PREV</div>
+            <div class="val" id="change_vs_prev">-</div>
           </div>
-
-          <div class="metric-cell">
-            <div class="metric-label">BASIS vs MODEL</div>
-            <div class="metric-value c-green" id="v-basis">-</div>
+          <div class="cell">
+            <div class="lbl">BASIS vs MODEL</div>
+            <div class="val" id="basis_vs_model">-</div>
           </div>
-          <div class="metric-cell">
-            <div class="metric-label">SPREAD (ส่วนต่างซื้อ-ขาย)</div>
-            <div class="metric-value" id="v-spread">-</div>
-          </div>
-
-          <div class="metric-cell">
-            <div class="metric-label">SUGGEST THB ADJ</div>
-            <div class="metric-value c-amber" id="v-suggest-adj">-</div>
-          </div>
-          <div class="metric-cell">
-            <div class="metric-label">FACTOR (ตัวคูณ)</div>
-            <div class="metric-value c-amber" id="v-factor">0.4735</div>
+          <div class="cell">
+            <div class="lbl">SPREAD / FACTOR</div>
+            <div class="val"><span id="spread">80</span> บ. | <span id="factor">0.4735</span></div>
           </div>
         </div>
       </div>
 
-      <!-- 2. สถานะเวลา, ราคาโลก & แท่งเทียนล่าสุด -->
+      <!-- 2. แผนการเทรดระบบ 2 เฟส — เฟส 1 (แทนที่ Stop Loss เดิม) -->
       <div class="card">
         <div class="card-header">
-          <span>ข้อมูลตลาดโลก & แท่งเทียน 1H ล่าสุด</span>
-          <span class="sub-tag" id="v-source-time">-</span>
+          <span>แผนการเทรดระบบ 2 เฟส — เฟส 1 (ทุน 20,000 บ.)</span>
+          <span id="p2-mode-badge" class="badge bg-cyan">STANDARD</span>
         </div>
-        <div class="metric-grid">
-          <div class="metric-cell">
-            <div class="metric-label">SOURCE TIME (1H BAR)</div>
-            <div class="metric-value c-cyan" id="v-source-time-cell">-</div>
-          </div>
-          <div class="metric-cell">
-            <div class="metric-label">STATUS (สถานะตลาด)</div>
-            <div id="v-status-wrap"><span class="badge badge-open" id="v-status">-</span></div>
-          </div>
 
-          <div class="metric-cell">
-            <div class="metric-label">XAU/USD (GC=F)</div>
-            <div class="metric-value c-cyan" id="v-xau-usd">-</div>
-          </div>
-          <div class="metric-cell">
-            <div class="metric-label">BAR CHANGE %</div>
-            <div class="metric-value" id="v-bar-change">-</div>
-          </div>
+        <div id="p1-filter-banner" class="banner-alert bg-green">
+          <span id="p1-filter-text">สถานะตัวกรอง: พร้อมวางไม้รับตามแผน</span>
+          <span id="setup-badge" class="badge bg-amber">WAIT</span>
+        </div>
 
-          <div class="metric-cell">
-            <div class="metric-label">USD/THB (อัตราแลกเปลี่ยน)</div>
-            <div class="metric-value c-cyan" id="v-usd-thb">-</div>
+        <div class="grid-2">
+          <div class="cell">
+            <div class="lbl"><span>ไม้ที่ 1 (GRID 1)</span><span>10,000 บ.</span></div>
+            <div class="val green" id="g1-entry">-</div>
           </div>
-          <div class="metric-cell">
-            <div class="metric-label">THB CHANGE %</div>
-            <div class="metric-value" id="v-thb-change">-</div>
+          <div class="cell">
+            <div class="lbl">เป้าขายเดี่ยว ไม้ 1 (BUYBACK)</div>
+            <div class="val amber" id="g1-tp">-</div>
           </div>
-
-          <div class="metric-cell">
-            <div class="metric-label">BAR O / H (เปิด / สูงสุด)</div>
-            <div class="metric-value sm" id="v-bar-oh">-</div>
+          <div class="cell">
+            <div class="lbl"><span>ไม้ที่ 2 (GRID 2)</span><span>10,000 บ.</span></div>
+            <div class="val green" id="g2-entry">-</div>
           </div>
-          <div class="metric-cell">
-            <div class="metric-label">BAR L / C (ต่ำสุด / ปิด)</div>
-            <div class="metric-value sm" id="v-bar-lc">-</div>
+          <div class="cell">
+            <div class="lbl">ระยะห่างไม้ 1–2 (0.75×ATR)</div>
+            <div class="val" id="g1-g2-gap">-</div>
+          </div>
+          <div class="cell">
+            <div class="lbl">จุดเท่าทุน 2 ไม้ (ช่อง D10 BB)</div>
+            <div class="val white" id="be-d10">-</div>
+          </div>
+          <div class="cell">
+            <div class="lbl">หน้ากระดานเท่าทุน (ช่อง E10)</div>
+            <div class="val" id="be-e10">-</div>
+          </div>
+          <div class="cell full">
+            <div class="lbl"><span>เป้าขายรวบ 2 ไม้ (SELL ALL BUYBACK)</span><span>กำไรสุทธิ +95 ถึง +120 บ.</span></div>
+            <div class="val green" id="sell-all-12">-</div>
           </div>
         </div>
       </div>
 
-      <!-- 3. แนวโน้ม & สภาวะตลาด (Trend & Regime) -->
+      <!-- 3. เงินสำรองแก้เกม — เฟส 2 (ทุน 45,619.75 บ.) -->
       <div class="card">
-        <div class="card-header">
-          <span>แนวโน้ม & สภาวะตลาด (TREND & REGIME)</span>
+        <div class="card-header p2-header">
+          <span>เงินสำรองแก้เกม — เฟส 2 (ทุน 45,619.75 บ.)</span>
+          <span id="p2-lock-badge" class="badge bg-amber">🔒 ล็อกเงินสำรอง</span>
         </div>
-        <div class="metric-grid">
-          <div class="metric-cell">
-            <div class="metric-label">H1 CONFIRMED</div>
-            <div id="v-h1-wrap"><span class="badge badge-mixed" id="v-h1">-</span></div>
+        <div class="grid-2">
+          <div class="cell full">
+            <div class="lbl"><span>เกณฑ์ปลดล็อกเฟส 2 (หลุดไม้ 2 เกิน 1.75×ATR + 1H กลับตัว)</span><span>ห้ามรับมีดกลางแท่งแดง</span></div>
+            <div class="val red" id="p2-trigger">-</div>
           </div>
-          <div class="metric-cell">
-            <div class="metric-label">D1 TREND (vs EMA200)</div>
-            <div id="v-d1-wrap"><span class="badge badge-mixed" id="v-d1">-</span></div>
+          <div class="cell">
+            <div class="lbl"><span>ไม้ที่ 3 (FIB 61.8 4H)</span><span>20,000 บ.</span></div>
+            <div class="val amber" id="g3-entry">-</div>
           </div>
-
-          <div class="metric-cell">
-            <div class="metric-label">LOCAL TREND</div>
-            <div id="v-local-wrap"><span class="badge badge-mixed" id="v-local">-</span></div>
+          <div class="cell">
+            <div class="lbl">เท่าทุนรวม 3 ไม้ (D10) / ปิดไว</div>
+            <div class="val white" id="be123-info">-</div>
           </div>
-          <div class="metric-cell">
-            <div class="metric-label">REGIME (สภาวะรวม)</div>
-            <div class="metric-value sm c-amber" id="v-regime">-</div>
+          <div class="cell">
+            <div class="lbl"><span>ไม้ที่ 4 (PANIC / RANGE LOW)</span><span>25,619.75 บ.</span></div>
+            <div class="val red" id="g4-entry">-</div>
+          </div>
+          <div class="cell">
+            <div class="lbl">เท่าทุนทั้งพอร์ต 65,619.75 บ. (D10)</div>
+            <div class="val white" id="be1234-info">-</div>
           </div>
         </div>
       </div>
 
-      <!-- 4. ตัวชี้วัดทางเทคนิค (Indicators 1H) -->
+      <!-- 4. ข้อมูลตลาดโลก & แท่งเทียน 1H -->
       <div class="card">
         <div class="card-header">
-          <span>ตัวชี้วัดทางเทคนิค (INDICATORS 1H)</span>
+          <span>ข้อมูลตลาดโลก & แท่งเทียน 1H</span>
+          <span id="source-time">-</span>
         </div>
-        <div class="metric-grid">
-          <div class="metric-cell">
-            <div class="metric-label">EMA 21 (1H)</div>
-            <div class="metric-value c-cyan" id="v-ema21">-</div>
+        <div class="grid-2">
+          <div class="cell">
+            <div class="lbl">XAU/USD SPOT</div>
+            <div class="val" id="xau_usd">-</div>
           </div>
-          <div class="metric-cell">
-            <div class="metric-label">EMA 50 (1H)</div>
-            <div class="metric-value c-amber" id="v-ema50">-</div>
+          <div class="cell">
+            <div class="lbl">BAR CHANGE %</div>
+            <div class="val" id="bar_change_pct">-</div>
           </div>
-
-          <div class="metric-cell">
-            <div class="metric-label">EMA 200 (1H)</div>
-            <div class="metric-value c-purple" id="v-ema200">-</div>
+          <div class="cell">
+            <div class="lbl">USD/THB</div>
+            <div class="val" id="usd_thb">-</div>
           </div>
-          <div class="metric-cell">
-            <div class="metric-label">RSI 14 (1H)</div>
-            <div class="metric-value" id="v-rsi14">-</div>
+          <div class="cell">
+            <div class="lbl">THB CHANGE %</div>
+            <div class="val" id="thb_change_pct">-</div>
           </div>
-
-          <div class="metric-cell">
-            <div class="metric-label">ATR 14 (1H)</div>
-            <div class="metric-value c-cyan" id="v-atr14">-</div>
+          <div class="cell">
+            <div class="lbl">BAR O / H (1H)</div>
+            <div class="val" id="bar_oh">-</div>
           </div>
-          <div class="metric-cell">
-            <div class="metric-label">VOLATILITY (ความผันผวน)</div>
-            <div class="metric-value" id="v-volatility">-</div>
+          <div class="cell">
+            <div class="lbl">BAR L / C (1H)</div>
+            <div class="val" id="bar_lc">-</div>
           </div>
         </div>
       </div>
 
-      <!-- 5. กรอบราคา & Fibonacci (240 แท่ง) -->
+      <!-- 5. แนวโน้ม & อินดิเคเตอร์ 1H -->
       <div class="card">
         <div class="card-header">
-          <span>แนวรับ-แนวต้าน & FIBONACCI (240 แท่ง)</span>
+          <span>แนวโน้ม & ค่าชี้วัดทางเทคนิค (1H)</span>
+          <span id="regime-badge" class="badge bg-cyan">-</span>
         </div>
-        <div class="metric-grid">
-          <div class="metric-cell">
-            <div class="metric-label">PREV D HIGH (สูงสุดเมื่อวาน)</div>
-            <div class="metric-value c-red" id="v-prev-high">-</div>
+        <div class="grid-2">
+          <div class="cell">
+            <div class="lbl">H1 / D1 TREND</div>
+            <div class="val" id="h1_d1">-</div>
           </div>
-          <div class="metric-cell">
-            <div class="metric-label">PREV D LOW (ต่ำสุดเมื่อวาน)</div>
-            <div class="metric-value c-green" id="v-prev-low">-</div>
+          <div class="cell">
+            <div class="lbl">RSI 14 (1H) [ห้ามเกิน 65]</div>
+            <div class="val" id="rsi14">-</div>
           </div>
-
-          <div class="metric-cell">
-            <div class="metric-label">PREV D CLOSE (ปิดเมื่อวาน)</div>
-            <div class="metric-value" id="v-prev-close">-</div>
+          <div class="cell">
+            <div class="lbl">EMA 21 / EMA 50</div>
+            <div class="val" id="ema21_50">-</div>
           </div>
-          <div class="metric-cell">
-            <div class="metric-label">RANGE HIGH (Swing High)</div>
-            <div class="metric-value c-purple" id="v-range-high">-</div>
+          <div class="cell">
+            <div class="lbl">EMA 200 (1H)</div>
+            <div class="val" id="ema200">-</div>
           </div>
-
-          <div class="metric-cell">
-            <div class="metric-label">RANGE LOW (Swing Low)</div>
-            <div class="metric-value c-cyan" id="v-range-low">-</div>
+          <div class="cell">
+            <div class="lbl">ATR 14 (1H)</div>
+            <div class="val" id="atr14">-</div>
           </div>
-          <div class="metric-cell">
-            <div class="metric-label">FIB 38.2 / 50.0</div>
-            <div class="metric-value sm c-amber" id="v-fib-382-500">-</div>
-          </div>
-
-          <div class="metric-cell">
-            <div class="metric-label">FIB 61.8 (Golden Ratio)</div>
-            <div class="metric-value c-amber" id="v-fib-618">-</div>
-          </div>
-          <div class="metric-cell highlight-bg">
-            <div class="metric-label">SETUP (สัญญาณเข้าเทรด)</div>
-            <div class="metric-value c-yellow" id="v-setup">-</div>
+          <div class="cell">
+            <div class="lbl">VOLATILITY</div>
+            <div class="val" id="volatility">-</div>
           </div>
         </div>
       </div>
 
-      <!-- 6. แผนการเทรดอัตโนมัติ (Trade Plan) -->
+      <!-- 6. แนวรับ-แนวต้าน & FIBONACCI -->
       <div class="card">
         <div class="card-header">
-          <span>แผนการเทรดอัตโนมัติ (TRADE PLAN)</span>
+          <span>แนวรับ-แนวต้าน & FIBONACCI (240 BARS)</span>
         </div>
-        <div class="metric-grid">
-          <div class="metric-cell highlight-bg">
-            <div class="metric-label" id="v-plan-label">PLAN LONG / SHORT</div>
-            <div class="metric-value c-green" id="v-entry">-</div>
+        <div class="grid-2">
+          <div class="cell">
+            <div class="lbl">PREV D HIGH</div>
+            <div class="val" id="prev_d_high">-</div>
           </div>
-          <div class="metric-cell">
-            <div class="metric-label">STOP LOSS (จุดตัดขาดทุน)</div>
-            <div class="metric-value c-red" id="v-stop-loss">-</div>
+          <div class="cell">
+            <div class="lbl">PREV D LOW</div>
+            <div class="val" id="prev_d_low">-</div>
           </div>
-
-          <div class="metric-cell">
-            <div class="metric-label">TP1 (เป้าหมาย 1.5R)</div>
-            <div class="metric-value c-green" id="v-tp1">-</div>
+          <div class="cell">
+            <div class="lbl">RANGE HIGH</div>
+            <div class="val" id="range_high">-</div>
           </div>
-          <div class="metric-cell">
-            <div class="metric-label">TP2 (เป้าหมาย 2.0R)</div>
-            <div class="metric-value c-green" id="v-tp2">-</div>
+          <div class="cell">
+            <div class="lbl">RANGE LOW</div>
+            <div class="val" id="range_low">-</div>
+          </div>
+          <div class="cell">
+            <div class="lbl">FIB 38.2 / 50</div>
+            <div class="val" id="fib_382_500">-</div>
+          </div>
+          <div class="cell">
+            <div class="lbl">FIB 61.8</div>
+            <div class="val" id="fib_618">-</div>
           </div>
         </div>
       </div>
 
-      <!-- 7. Money Management & Position Sizing (คำนวณขนาดไม้สด) -->
+    </div>
+
+    <!-- TAB 2: PORT CHECK (จำลองชีต Port check ใน Excel) -->
+    <div id="tab-portcheck" class="tab-pane">
       <div class="card">
         <div class="card-header">
-          <span>MONEY MANAGEMENT (คำนวณขนาดไม้เทรด)</span>
-          <span class="sub-tag">แก้ตัวเลขได้เอง</span>
+          <span>PORT CHECK — คำนวณจุดเท่าทุนจริง (D10 / E10)</span>
+          <span>SPREAD 80 บ.</span>
         </div>
-        <div class="metric-grid">
-          <div class="metric-cell">
-            <div class="metric-label">งบลงทุนทั้งหมด (บาท)</div>
-            <input type="number" class="num-input" id="in-capital" value="65000" step="1000" oninput="recalcMM()" />
-          </div>
-          <div class="metric-cell">
-            <div class="metric-label">ความเสี่ยงสูงสุดต่อไม้ (%)</div>
-            <input type="number" class="num-input" id="in-risk-pct" value="2.0" step="0.5" oninput="recalcMM()" />
+        <div style="padding: 8px;">
+          <div class="btn-group">
+            <button class="btn-action btn-fill" onclick="fillFromPlan()">ดึงราคาจากแผนปัจจุบัน</button>
+            <button class="btn-action btn-clear" onclick="clearPortCheck()">ล้างช่องกรอก</button>
           </div>
 
-          <div class="metric-cell">
-            <div class="metric-label">ซื้อทองได้สูงสุด (บาททอง)</div>
-            <div class="metric-value" id="v-max-baht">-</div>
-          </div>
-          <div class="metric-cell">
-            <div class="metric-label">ขาดทุนสูงสุดที่รับได้ (บาท)</div>
-            <div class="metric-value c-red" id="v-max-loss">-</div>
+          <div class="input-row">
+            <div><strong style="color:#4ade80;">ไม้ที่ 1 (เฟส 1)</strong><div class="lbl">เงินลงทุน (บ.)</div></div>
+            <input type="number" id="pc-cap-1" value="10000" oninput="calcPortCheck()" />
+            <input type="number" id="pc-px-1" placeholder="ราคาซื้อ" oninput="calcPortCheck()" />
           </div>
 
-          <div class="metric-cell highlight-bg">
-            <div class="metric-label">ขนาดไม้แนะนำตาม Stop (บาททอง)</div>
-            <div class="metric-value lg c-yellow" id="v-rec-lot">-</div>
+          <div class="input-row">
+            <div><strong style="color:#4ade80;">ไม้ที่ 2 (เฟส 1)</strong><div class="lbl">เงินลงทุน (บ.)</div></div>
+            <input type="number" id="pc-cap-2" value="10000" oninput="calcPortCheck()" />
+            <input type="number" id="pc-px-2" placeholder="ราคาซื้อ" oninput="calcPortCheck()" />
           </div>
-          <div class="metric-cell highlight-bg">
-            <div class="metric-label">กำไรคาดหวังที่ TP1 (บาท)</div>
-            <div class="metric-value lg c-green" id="v-exp-tp1">-</div>
+
+          <div class="input-row">
+            <div><strong style="color:#fbbf24;">ไม้ที่ 3 (เฟส 2)</strong><div class="lbl">เงินลงทุน (บ.)</div></div>
+            <input type="number" id="pc-cap-3" value="20000" oninput="calcPortCheck()" />
+            <input type="number" id="pc-px-3" placeholder="ราคาซื้อ" oninput="calcPortCheck()" />
+          </div>
+
+          <div class="input-row">
+            <div><strong style="color:#f87171;">ไม้ที่ 4 (เฟส 2)</strong><div class="lbl">เงินลงทุน (บ.)</div></div>
+            <input type="number" id="pc-cap-4" value="25619.75" oninput="calcPortCheck()" />
+            <input type="number" id="pc-px-4" placeholder="ราคาซื้อ" oninput="calcPortCheck()" />
+          </div>
+
+          <div class="grid-2" style="padding: 4px 0 0 0;">
+            <div class="cell">
+              <div class="lbl">จำนวนไม้ที่ติด / เงินลงทุนรวม</div>
+              <div class="val white" id="pc-total-cap">0 ไม้ | 0 บ.</div>
+            </div>
+            <div class="cell">
+              <div class="lbl">น้ำหนักทองรวม (ช่อง C10)</div>
+              <div class="val" id="pc-weight">0.000000 บาททอง</div>
+            </div>
+            <div class="cell">
+              <div class="lbl">BUYBACK เท่าทุน (ช่อง D10)</div>
+              <div class="val lg" id="pc-d10">-</div>
+            </div>
+            <div class="cell">
+              <div class="lbl">หน้ากระดานเท่าทุน (ช่อง E10)</div>
+              <div class="val lg white" id="pc-e10">-</div>
+            </div>
+            <div class="cell">
+              <div class="lbl">เป้าขายรวบแนะนำ (BUYBACK)</div>
+              <div class="val green" id="pc-target-bb">-</div>
+            </div>
+            <div class="cell">
+              <div class="lbl">กำไร/ขาดทุน ณ BUYBACK ปัจจุบัน</div>
+              <div class="val" id="pc-pnl">-</div>
+            </div>
           </div>
         </div>
       </div>
+    </div>
+  </div>
 
-    </section>
-
-    <!-- ==========================================
-         TAB 2: PORT CHECK (เหมือนชีต Port check ใน Excel)
-         ========================================== -->
-    <section id="tab-port" class="tab-pane">
-
-      <!-- สรุปภาพรวมพอร์ต -->
-      <div class="card">
-        <div class="card-header">
-          <span>PORT CHECK | สรุปพอร์ตทองคำแท่ง 96.5%</span>
-          <span class="sub-tag">บันทึกอัตโนมัติในเครื่อง</span>
-        </div>
-        <div class="metric-grid">
-          <div class="metric-cell">
-            <div class="metric-label">ทุน UPDATE (บาท)</div>
-            <input type="number" class="num-input" id="port-capital-update" value="65619.75" step="100" oninput="saveAndRenderPort()" />
-          </div>
-          <div class="metric-cell">
-            <div class="metric-label">เงินสดคงเหลือ (บาท)</div>
-            <div class="metric-value c-cyan" id="p-cash-left">-</div>
-          </div>
-
-          <div class="metric-cell">
-            <div class="metric-label">เงินลงทุนรวมทั้งหมด (บาท)</div>
-            <div class="metric-value" id="p-total-invested">-</div>
-          </div>
-          <div class="metric-cell">
-            <div class="metric-label">น้ำหนักทองรวม (บาททอง)</div>
-            <div class="metric-value c-yellow" id="p-total-weight">-</div>
-          </div>
-
-          <div class="metric-cell">
-            <div class="metric-label">ราคาเฉลี่ยพอร์ต (บาท)</div>
-            <div class="metric-value" id="p-avg-cost">-</div>
-          </div>
-          <div class="metric-cell">
-            <div class="metric-label">ราคาหน้าแอปเท่าทุน (+80)</div>
-            <div class="metric-value c-amber" id="p-breakeven-sell">-</div>
-          </div>
-
-          <div class="metric-cell highlight-bg">
-            <div class="metric-label">กำไรสุทธิรวมปัจจุบัน (BUYBACK)</div>
-            <div class="metric-value lg" id="p-total-pnl">-</div>
-          </div>
-          <div class="metric-cell highlight-bg">
-            <div class="metric-label">SELL ALL (กำไรตามแผน)</div>
-            <div class="metric-value lg c-green" id="p-sell-all">-</div>
-          </div>
-        </div>
-      </div>
-
-      <!-- รายการไม้ลงทุน 6 ไม้ -->
-      <div class="card">
-        <div class="card-header">
-          <span>รายการไม้ซื้อในพอร์ต (6 ไม้)</span>
-          <span class="sub-tag" id="p-live-buyback-tag">Buyback: -</span>
-        </div>
-        <div id="port-lots-container"></div>
-      </div>
-
-    </section>
-  </main>
-
-  <!-- BOTTOM NAVIGATION -->
-  <nav class="bottom-nav">
-    <button class="nav-item active" id="nav-dashboard" onclick="switchTab('dashboard')">
-      <span style="font-size:17px;">📊</span>
-      <span>Dashboard</span>
-    </button>
-    <button class="nav-item" id="nav-port" onclick="switchTab('port')">
-      <span style="font-size:17px;">💼</span>
-      <span>Port check</span>
-    </button>
-  </nav>
+  <!-- Bottom Navigation -->
+  <div class="bottom-nav">
+    <button class="nav-btn active" id="nav-dashboard" onclick="switchTab('dashboard')">📊 Dashboard</button>
+    <button class="nav-btn" id="nav-portcheck" onclick="switchTab('portcheck')">🧮 Port check (D10/E10)</button>
+  </div>
 
   <script>
     let latestData = null;
-    let countdown = 15;
 
-    const DEFAULT_PORT = {
-      capitalUpdate: 65619.75,
-      lots: [
-        { buyPrice: 58540, invest: 10000, planBuyback: 59020 },
-        { buyPrice: 58800, invest: 10000, planBuyback: 59020 },
-        { buyPrice: "", invest: "", planBuyback: "" },
-        { buyPrice: "", invest: "", planBuyback: "" },
-        { buyPrice: "", invest: "", planBuyback: "" },
-        { buyPrice: "", invest: "", planBuyback: "" },
-      ]
-    };
-
-    function fmtInt(n) {
-      if (n === null || n === undefined || isNaN(n)) return "-";
-      return Math.round(Number(n)).toLocaleString("en-US");
-    }
-
-    function fmtSignedInt(n) {
-      if (n === null || n === undefined || isNaN(n)) return "-";
-      const v = Math.round(Number(n));
-      return (v > 0 ? "+" : "") + v.toLocaleString("en-US");
-    }
-
-    function fmtDec(n, digits = 2) {
-      if (n === null || n === undefined || isNaN(n)) return "-";
-      return Number(n).toLocaleString("en-US", {
-        minimumFractionDigits: digits,
-        maximumFractionDigits: digits
+    function fmt(val, dec = 0) {
+      if (val === null || val === undefined || isNaN(Number(val))) return "-";
+      return Number(val).toLocaleString("en-US", {
+        minimumFractionDigits: dec,
+        maximumFractionDigits: dec
       });
     }
 
-    function fmtSignedPct(n) {
-      if (n === null || n === undefined || isNaN(n)) return "-";
-      const v = Number(n);
-      return (v > 0 ? "+" : "") + v.toFixed(2) + "%";
-    }
-
-    function setTrendBadge(elId, val) {
-      const el = document.getElementById(elId);
-      el.textContent = val || "-";
-      el.className = "badge " + (val === "BULL" ? "badge-bull" : val === "BEAR" ? "badge-bear" : "badge-mixed");
-    }
-
-    function switchTab(tab) {
-      document.getElementById("tab-dashboard").classList.toggle("active", tab === "dashboard");
-      document.getElementById("tab-port").classList.toggle("active", tab === "port");
-      document.getElementById("nav-dashboard").classList.toggle("active", tab === "dashboard");
-      document.getElementById("nav-port").classList.toggle("active", tab === "port");
-    }
-
-    function renderDashboard(d) {
-      latestData = d;
-      const errBox = document.getElementById("error-box");
-      if (d.error) {
-        errBox.style.display = "block";
-        errBox.textContent = "แจ้งเตือนการดึงข้อมูล: " + d.error;
-      } else {
-        errBox.style.display = "none";
-      }
-
-      document.getElementById("hsh-time-tag").textContent = "HSH: " + (d.hsh_time || "-");
-      document.getElementById("v-gold-now-sell").textContent = fmtInt(d.gold_now_sell);
-      document.getElementById("v-buyback").textContent = fmtInt(d.buyback);
-      document.getElementById("v-est-sell").textContent = fmtInt(d.est_sell);
-
-      const chgEl = document.getElementById("v-change-prev");
-      chgEl.textContent = fmtSignedInt(d.change_vs_prev);
-      chgEl.className = "metric-value " + (d.change_vs_prev > 0 ? "c-green" : d.change_vs_prev < 0 ? "c-red" : "");
-
-      const basisEl = document.getElementById("v-basis");
-      basisEl.textContent = fmtSignedInt(d.basis_vs_model);
-      basisEl.className = "metric-value " + (d.basis_vs_model === 0 ? "c-green" : "c-amber");
-
-      document.getElementById("v-spread").textContent = fmtInt(d.spread);
-      document.getElementById("v-suggest-adj").textContent = fmtSignedInt(d.suggest_thb_adj);
-      document.getElementById("v-factor").textContent = Number(d.factor || 0.4735).toFixed(4);
-
-      document.getElementById("v-source-time").textContent = d.source_time || "-";
-      document.getElementById("v-source-time-cell").textContent = d.source_time || "-";
-
-      const statusEl = document.getElementById("v-status");
-      statusEl.textContent = d.status || "-";
-      statusEl.className = "badge " + (d.status === "MARKET OPEN" ? "badge-open" : "badge-closed");
-
-      document.getElementById("v-xau-usd").textContent = fmtDec(d.xau_usd, 2);
-      const barChgEl = document.getElementById("v-bar-change");
-      barChgEl.textContent = fmtSignedPct(d.bar_change_pct);
-      barChgEl.className = "metric-value " + (d.bar_change_pct >= 0 ? "c-green" : "c-red");
-
-      document.getElementById("v-usd-thb").textContent = fmtDec(d.usd_thb, 2);
-      const thbChgEl = document.getElementById("v-thb-change");
-      thbChgEl.textContent = fmtSignedPct(d.thb_change_pct);
-      thbChgEl.className = "metric-value " + (d.thb_change_pct >= 0 ? "c-green" : "c-red");
-
-      document.getElementById("v-bar-oh").textContent = `${fmtInt(d.bar_o)} / ${fmtInt(d.bar_h)}`;
-      document.getElementById("v-bar-lc").textContent = `${fmtInt(d.bar_l)} / ${fmtInt(d.bar_c)}`;
-
-      setTrendBadge("v-h1", d.h1_confirmed);
-      setTrendBadge("v-d1", d.d1_trend);
-      setTrendBadge("v-local", d.local_trend);
-
-      const regEl = document.getElementById("v-regime");
-      regEl.textContent = d.regime || "-";
-      regEl.className = "metric-value sm " + (
-        d.regime === "BULL TREND" ? "c-green" :
-        d.regime === "BEAR TREND" ? "c-red" : "c-amber"
-      );
-
-      document.getElementById("v-ema21").textContent = fmtInt(d.ema21);
-      document.getElementById("v-ema50").textContent = fmtInt(d.ema50);
-      document.getElementById("v-ema200").textContent = fmtInt(d.ema200);
-
-      const rsiEl = document.getElementById("v-rsi14");
-      rsiEl.textContent = fmtDec(d.rsi14, 2);
-      rsiEl.className = "metric-value " + (d.rsi14 <= 30 ? "c-green" : d.rsi14 >= 70 ? "c-red" : "c-main");
-
-      document.getElementById("v-atr14").textContent = fmtInt(d.atr14);
-      const volEl = document.getElementById("v-volatility");
-      volEl.textContent = d.volatility || "-";
-      volEl.className = "metric-value " + (d.volatility === "HIGH" ? "c-red" : d.volatility === "LOW" ? "c-cyan" : "");
-
-      document.getElementById("v-prev-high").textContent = fmtInt(d.prev_d_high);
-      document.getElementById("v-prev-low").textContent = fmtInt(d.prev_d_low);
-      document.getElementById("v-prev-close").textContent = fmtInt(d.prev_d_close);
-      document.getElementById("v-range-high").textContent = fmtInt(d.range_high);
-      document.getElementById("v-range-low").textContent = fmtInt(d.range_low);
-      document.getElementById("v-fib-382-500").textContent = d.fib_382_500 || "-";
-      document.getElementById("v-fib-618").textContent = fmtInt(d.fib_618);
-
-      const setupEl = document.getElementById("v-setup");
-      setupEl.textContent = d.setup || "-";
-      setupEl.className = "metric-value " + (
-        (d.setup || "").includes("BUY") ? "c-green" :
-        (d.setup || "").includes("SELL") ? "c-red" : "c-yellow"
-      );
-
-      document.getElementById("v-plan-label").textContent = d.plan || "PLAN";
-      document.getElementById("v-entry").textContent = fmtInt(d.entry);
-      document.getElementById("v-stop-loss").textContent = fmtInt(d.stop_loss);
-      document.getElementById("v-tp1").textContent = fmtInt(d.tp1);
-      document.getElementById("v-tp2").textContent = fmtInt(d.tp2);
-
-      recalcMM();
-      renderPortSummary();
-    }
-
-    function recalcMM() {
-      if (!latestData) return;
-      const cap = parseFloat(document.getElementById("in-capital").value) || 0;
-      const riskPct = (parseFloat(document.getElementById("in-risk-pct").value) || 0) / 100.0;
-      localStorage.setItem("goldnow_mm", JSON.stringify({ cap, riskPct: riskPct * 100 }));
-
-      const entry = latestData.entry || latestData.gold_now_sell || 0;
-      const sl = latestData.stop_loss || 0;
-      const tp1 = latestData.tp1 || 0;
-
-      const maxBaht = entry > 0 ? cap / entry : 0;
-      const maxLoss = cap * riskPct;
-      const riskPerBaht = Math.abs(entry - sl);
-      const recLot = riskPerBaht > 0 ? Math.min(maxBaht, Math.round((maxLoss / riskPerBaht) * 100) / 100) : 0;
-      const expTp1 = Math.round(recLot * Math.abs(tp1 - entry));
-
-      document.getElementById("v-max-baht").textContent = fmtDec(maxBaht, 2);
-      document.getElementById("v-max-loss").textContent = fmtInt(maxLoss);
-      document.getElementById("v-rec-lot").textContent = fmtDec(recLot, 2);
-      document.getElementById("v-exp-tp1").textContent = fmtSignedInt(expTp1);
-    }
-
-    function loadPortState() {
-      try {
-        const saved = JSON.parse(localStorage.getItem("goldnow_port_v1"));
-        if (saved && Array.isArray(saved.lots)) return saved;
-      } catch (e) {}
-      return JSON.parse(JSON.stringify(DEFAULT_PORT));
-    }
-
-    function initPortUI() {
-      const state = loadPortState();
-      document.getElementById("port-capital-update").value = state.capitalUpdate;
-      const container = document.getElementById("port-lots-container");
-      container.innerHTML = "";
-
-      state.lots.forEach((lot, idx) => {
-        const div = document.createElement("div");
-        div.className = "port-lot-card";
-        div.innerHTML = `
-          <div class="lot-header">
-            <span class="lot-title">ไม้ที่ #${idx + 1}</span>
-            <span class="c-muted" style="font-size:11px;" id="lot-weight-${idx}">น้ำหนัก: 0.0000 บาททอง</span>
-          </div>
-          <div class="lot-inputs">
-            <div class="lot-input-group">
-              <label>ราคาซื้อ</label>
-              <input type="number" id="lot-buy-${idx}" value="${lot.buyPrice}" placeholder="0" oninput="saveAndRenderPort()" />
-            </div>
-            <div class="lot-input-group">
-              <label>เงินลงทุน (บาท)</label>
-              <input type="number" id="lot-inv-${idx}" value="${lot.invest}" placeholder="0" oninput="saveAndRenderPort()" />
-            </div>
-            <div class="lot-input-group">
-              <label>Buyback plan</label>
-              <input type="number" id="lot-plan-${idx}" value="${lot.planBuyback}" placeholder="0" oninput="saveAndRenderPort()" />
-            </div>
-          </div>
-          <div class="lot-stats">
-            <div class="lot-stat-item">
-              <span>กำไรสุทธิ (Buyback)</span>
-              <strong id="lot-pnl-${idx}">0</strong>
-            </div>
-            <div class="lot-stat-item">
-              <span>% กำไร</span>
-              <strong id="lot-pct-${idx}">0.00%</strong>
-            </div>
-            <div class="lot-stat-item">
-              <span>กำไรเป้าหมาย</span>
-              <strong class="c-green" id="lot-target-${idx}">0</strong>
-            </div>
-          </div>
-        `;
-        container.appendChild(div);
-      });
-      renderPortSummary();
-    }
-
-    function saveAndRenderPort() {
-      const capUpd = parseFloat(document.getElementById("port-capital-update").value) || 0;
-      const lots = [];
-      for (let i = 0; i < 6; i++) {
-        lots.push({
-          buyPrice: document.getElementById(`lot-buy-${i}`).value,
-          invest: document.getElementById(`lot-inv-${i}`).value,
-          planBuyback: document.getElementById(`lot-plan-${i}`).value,
-        });
-      }
-      localStorage.setItem("goldnow_port_v1", JSON.stringify({ capitalUpdate: capUpd, lots }));
-      renderPortSummary();
-    }
-
-    function renderPortSummary() {
-      const state = loadPortState();
-      const sellNow = latestData ? (latestData.gold_now_sell || 0) : 0;
-      const buybackNow = latestData ? (latestData.buyback || 0) : 0;
-      document.getElementById("p-live-buyback-tag").textContent = `ขายออก ${fmtInt(sellNow)} | รับซื้อคืน ${fmtInt(buybackNow)}`;
-
-      let totalInvest = 0;
-      let totalWeight = 0;
-      let totalPnl = 0;
-      let totalTargetPnl = 0;
-
-      state.lots.forEach((lot, i) => {
-        const buyP = parseFloat(lot.buyPrice) || 0;
-        const inv = parseFloat(lot.invest) || 0;
-        const planBb = parseFloat(lot.planBuyback) || 0;
-
-        const weight = (buyP > 0 && inv > 0) ? (inv / buyP) : 0;
-        const pnl = (buyP > 0 && inv > 0 && buybackNow > 0) ? (((buybackNow - buyP) / buyP) * inv) : 0;
-        const pct = (inv > 0) ? (pnl / inv) * 100 : 0;
-        const targetPnl = (planBb > 0 && buyP > 0 && weight > 0) ? ((planBb - buyP) * weight) : 0;
-
-        totalInvest += inv;
-        totalWeight += weight;
-        totalPnl += pnl;
-        totalTargetPnl += targetPnl;
-
-        const wEl = document.getElementById(`lot-weight-${i}`);
-        if (wEl) {
-          wEl.textContent = `น้ำหนัก: ${weight.toFixed(4)} บาททอง`;
-          const pnlEl = document.getElementById(`lot-pnl-${i}`);
-          pnlEl.textContent = fmtSignedInt(pnl) + " ฿";
-          pnlEl.className = pnl > 0 ? "c-green" : pnl < 0 ? "c-red" : "";
-
-          const pctEl = document.getElementById(`lot-pct-${i}`);
-          pctEl.textContent = fmtSignedPct(pct);
-          pctEl.className = pct > 0 ? "c-green" : pct < 0 ? "c-red" : "";
-
-          document.getElementById(`lot-target-${i}`).textContent = fmtSignedInt(targetPnl) + " ฿";
-        }
-      });
-
-      const cashLeft = (parseFloat(state.capitalUpdate) || 0) - totalInvest;
-      const avgCost = totalWeight > 0 ? (totalInvest / totalWeight) : 0;
-      const breakevenSell = avgCost > 0 ? (avgCost + 80) : 0;
-      const totalPct = totalInvest > 0 ? (totalPnl / totalInvest) * 100 : 0;
-
-      document.getElementById("p-cash-left").textContent = fmtDec(cashLeft, 2);
-      document.getElementById("p-total-invested").textContent = fmtInt(totalInvest);
-      document.getElementById("p-total-weight").textContent = fmtDec(totalWeight, 4);
-      document.getElementById("p-avg-cost").textContent = fmtInt(avgCost);
-      document.getElementById("p-breakeven-sell").textContent = fmtInt(breakevenSell);
-
-      const pnlSumEl = document.getElementById("p-total-pnl");
-      pnlSumEl.textContent = `${fmtSignedInt(totalPnl)} (${fmtSignedPct(totalPct)})`;
-      pnlSumEl.className = "metric-value lg " + (totalPnl > 0 ? "c-green" : totalPnl < 0 ? "c-red" : "");
-
-      document.getElementById("p-sell-all").textContent = fmtSignedInt(totalTargetPnl) + " ฿";
+    function switchTab(tabName) {
+      document.querySelectorAll(".tab-pane").forEach(el => el.classList.remove("active"));
+      document.querySelectorAll(".nav-btn").forEach(el => el.classList.remove("active"));
+      document.getElementById("tab-" + tabName).classList.add("active");
+      document.getElementById("nav-" + tabName).classList.add("active");
+      if (tabName === "portcheck") calcPortCheck();
     }
 
     async function fetchDashboard(force = false) {
-      const btn = document.getElementById("btn-refresh");
-      btn.classList.add("spinning");
       try {
-        const res = await fetch(force ? "/api/dashboard?force=1" : "/api/dashboard");
-        const data = await res.json();
-        renderDashboard(data);
-        countdown = 15;
+        const url = force ? "/api/dashboard?force=1" : "/api/dashboard";
+        const res = await fetch(url);
+        const d = await res.json();
+        latestData = d;
+        renderDashboard(d);
+        calcPortCheck();
       } catch (err) {
-        const errBox = document.getElementById("error-box");
-        errBox.style.display = "block";
-        errBox.textContent = "ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์: " + err.message;
-      } finally {
-        btn.classList.remove("spinning");
+        document.getElementById("hsh-update").textContent = "เชื่อมต่อเซิร์ฟเวอร์ขัดข้อง: " + err.message;
       }
     }
 
-    // Load saved MM settings if available
-    try {
-      const savedMM = JSON.parse(localStorage.getItem("goldnow_mm"));
-      if (savedMM) {
-        if (savedMM.cap) document.getElementById("in-capital").value = savedMM.cap;
-        if (savedMM.riskPct) document.getElementById("in-risk-pct").value = savedMM.riskPct;
-      }
-    } catch (e) {}
+    function renderDashboard(d) {
+      document.getElementById("hsh-update").textContent = `อัปเดต HSH: ${d.hsh_time || "-"} | กราฟ 1H: ${d.source_time || "-"}`;
+      const stEl = document.getElementById("market-status");
+      stEl.textContent = d.status || "-";
+      stEl.className = "badge " + (d.status === "MARKET OPEN" ? "bg-green" : "bg-amber");
 
-    initPortUI();
-    fetchDashboard(false);
+      document.getElementById("gold_now_sell").textContent = fmt(d.gold_now_sell);
+      document.getElementById("buyback").textContent = fmt(d.buyback);
+      document.getElementById("est_sell").textContent = fmt(d.est_sell);
 
-    setInterval(() => {
-      countdown--;
-      if (countdown <= 0) {
-        fetchDashboard(false);
+      const chg = Number(d.change_vs_prev || 0);
+      const chgEl = document.getElementById("change_vs_prev");
+      chgEl.textContent = (chg > 0 ? "+" : "") + fmt(chg);
+      chgEl.className = "val " + (chg > 0 ? "green" : chg < 0 ? "red" : "");
+
+      const basis = Number(d.basis_vs_model || 0);
+      document.getElementById("basis_vs_model").textContent = (basis > 0 ? "+" : "") + fmt(basis);
+      document.getElementById("spread").textContent = fmt(d.spread || 80);
+      document.getElementById("factor").textContent = d.factor || "0.4735";
+
+      // Two-Phase Plan
+      const tp = d.two_phase || {};
+      const p1 = tp.phase1 || {};
+      const p2 = tp.phase2 || {};
+
+      const modeBadge = document.getElementById("p2-mode-badge");
+      modeBadge.textContent = tp.mode || "STANDARD_2PHASE";
+      modeBadge.className = "badge " + (tp.mode === "FAST_CLOSE" ? "bg-amber" : "bg-cyan");
+
+      const banner = document.getElementById("p1-filter-banner");
+      const bannerText = document.getElementById("p1-filter-text");
+      if (tp.block_new_buy) {
+        banner.className = "banner-alert bg-red";
+        bannerText.textContent = d.rsi14 > 65
+          ? `⚠️ RSI 1H = ${fmt(d.rsi14, 2)} (>65) ห้ามไล่ซื้อสด รอย่อ!`
+          : "⚠️ โหมดปิดไว / ถือเงินสด (เย็นวันศุกร์หรือช่วงข่าวใหญ่)";
       } else {
-        document.getElementById("sub-status").textContent = `อัปเดตอัตโนมัติใน ${countdown} วิ`;
+        banner.className = "banner-alert bg-green";
+        bannerText.textContent = `✅ RSI 1H = ${fmt(d.rsi14, 2)} (ผ่านเกณฑ์วางไม้รับ 2 เฟส)`;
       }
-    }, 1000);
+
+      document.getElementById("setup-badge").textContent = d.setup || "WAIT";
+      document.getElementById("g1-entry").textContent = fmt(p1.grid1_entry);
+      document.getElementById("g1-tp").textContent = p1.grid1_tp_buyback || "-";
+      document.getElementById("g2-entry").textContent = fmt(p1.grid2_entry);
+      document.getElementById("g1-g2-gap").textContent = p1.gap ? `${fmt(p1.gap)} บ.` : "-";
+      document.getElementById("be-d10").textContent = fmt(p1.be_d10_buyback, 2);
+      document.getElementById("be-e10").textContent = fmt(p1.be_e10_board, 2);
+      document.getElementById("sell-all-12").textContent = p1.sell_all_buyback || "-";
+
+      // Phase 2
+      const lockBadge = document.getElementById("p2-lock-badge");
+      if (p2.unlocked) {
+        lockBadge.textContent = "🔓 ปลดล็อกเฟส 2!";
+        lockBadge.className = "badge bg-red";
+      } else {
+        lockBadge.textContent = "🔒 ล็อกเงินสำรอง";
+        lockBadge.className = "badge bg-amber";
+      }
+
+      document.getElementById("p2-trigger").textContent = p2.trigger_below ? `ต่ำกว่า ${fmt(p2.trigger_below)} บ.` : "-";
+      document.getElementById("g3-entry").textContent = fmt(p2.grid3_entry);
+      document.getElementById("be123-info").textContent = p2.be123_d10_buyback
+        ? `${fmt(p2.be123_d10_buyback, 2)} | ขาย ${p2.sell_all_123_buyback}`
+        : "-";
+      document.getElementById("g4-entry").textContent = fmt(p2.grid4_entry);
+      document.getElementById("be1234-info").textContent = fmt(p2.be1234_d10_buyback, 2);
+
+      // Market & Indicators
+      document.getElementById("source-time").textContent = d.source_time || "-";
+      document.getElementById("xau_usd").textContent = fmt(d.xau_usd, 2);
+      document.getElementById("bar_change_pct").textContent = `${Number(d.bar_change_pct) >= 0 ? "+" : ""}${fmt(d.bar_change_pct, 2)}%`;
+      document.getElementById("usd_thb").textContent = fmt(d.usd_thb, 2);
+      document.getElementById("thb_change_pct").textContent = `${Number(d.thb_change_pct) >= 0 ? "+" : ""}${fmt(d.thb_change_pct, 2)}%`;
+      document.getElementById("bar_oh").textContent = `${fmt(d.bar_o)} / ${fmt(d.bar_h)}`;
+      document.getElementById("bar_lc").textContent = `${fmt(d.bar_l)} / ${fmt(d.bar_c)}`;
+
+      document.getElementById("regime-badge").textContent = d.regime || "-";
+      document.getElementById("h1_d1").textContent = `${d.h1_confirmed || "-"} / ${d.d1_trend || "-"}`;
+      const rsiEl = document.getElementById("rsi14");
+      rsiEl.textContent = fmt(d.rsi14, 2);
+      rsiEl.className = "val " + (d.rsi14 > 65 ? "red" : d.rsi14 < 30 ? "green" : "");
+
+      document.getElementById("ema21_50").textContent = `${fmt(d.ema21)} / ${fmt(d.ema50)}`;
+      document.getElementById("ema200").textContent = fmt(d.ema200);
+      document.getElementById("atr14").textContent = fmt(d.atr14);
+      document.getElementById("volatility").textContent = d.volatility || "-";
+
+      document.getElementById("prev_d_high").textContent = fmt(d.prev_d_high);
+      document.getElementById("prev_d_low").textContent = fmt(d.prev_d_low);
+      document.getElementById("range_high").textContent = fmt(d.range_high);
+      document.getElementById("range_low").textContent = fmt(d.range_low);
+      document.getElementById("fib_382_500").textContent = d.fib_382_500 || "-";
+      document.getElementById("fib_618").textContent = fmt(d.fib_618);
+    }
+
+    function fillFromPlan() {
+      if (!latestData || !latestData.two_phase) return;
+      const p1 = latestData.two_phase.phase1 || {};
+      const p2 = latestData.two_phase.phase2 || {};
+      document.getElementById("pc-px-1").value = p1.grid1_entry || "";
+      document.getElementById("pc-px-2").value = p1.grid2_entry || "";
+      document.getElementById("pc-px-3").value = "";
+      document.getElementById("pc-px-4").value = "";
+      calcPortCheck();
+    }
+
+    function clearPortCheck() {
+      for (let i = 1; i <= 4; i++) {
+        document.getElementById("pc-px-" + i).value = "";
+      }
+      calcPortCheck();
+    }
+
+    function calcPortCheck() {
+      let totalCap = 0;
+      let totalWeight = 0;
+      let activeGrids = 0;
+
+      for (let i = 1; i <= 4; i++) {
+        const cap = parseFloat(document.getElementById("pc-cap-" + i).value) || 0;
+        const px = parseFloat(document.getElementById("pc-px-" + i).value) || 0;
+        if (cap > 0 && px > 0) {
+          totalCap += cap;
+          totalWeight += cap / px;
+          activeGrids++;
+        }
+      }
+
+      const spread = (latestData && latestData.spread) ? Number(latestData.spread) : 80;
+      const liveBuyback = (latestData && latestData.buyback) ? Number(latestData.buyback) : 0;
+
+      document.getElementById("pc-total-cap").textContent = `${activeGrids} ไม้ | ${fmt(totalCap, 2)} บ.`;
+      document.getElementById("pc-weight").textContent = `${totalWeight.toFixed(6)} บาททอง`;
+
+      if (totalWeight > 0) {
+        const d10 = totalCap / totalWeight;
+        const e10 = d10 + spread;
+        document.getElementById("pc-d10").textContent = fmt(d10, 2);
+        document.getElementById("pc-e10").textContent = fmt(e10, 2);
+
+        let tpLow = 0, tpHigh = 0;
+        if (activeGrids === 1) {
+          tpLow = Math.round((d10 + 260) / 10) * 10;
+          tpHigh = Math.round((d10 + 340) / 10) * 10;
+        } else if (activeGrids === 2) {
+          tpLow = Math.round((d10 + 300) / 10) * 10;
+          tpHigh = Math.round((d10 + 360) / 10) * 10;
+        } else {
+          tpLow = Math.round((d10 + 100) / 10) * 10;
+          tpHigh = Math.round((d10 + 150) / 10) * 10;
+        }
+        document.getElementById("pc-target-bb").textContent = `${fmt(tpLow)} - ${fmt(tpHigh)}`;
+
+        if (liveBuyback > 0) {
+          const pnl = (liveBuyback - d10) * totalWeight;
+          const pnlEl = document.getElementById("pc-pnl");
+          pnlEl.textContent = `${pnl >= 0 ? "+" : ""}${fmt(pnl, 2)} บ.`;
+          pnlEl.className = "val " + (pnl >= 0 ? "green" : "red");
+        }
+      } else {
+        document.getElementById("pc-d10").textContent = "-";
+        document.getElementById("pc-e10").textContent = "-";
+        document.getElementById("pc-target-bb").textContent = "-";
+        document.getElementById("pc-pnl").textContent = "-";
+      }
+    }
+
+    fetchDashboard(false);
+    setInterval(() => fetchDashboard(false), 15000);
   </script>
 </body>
 </html>
