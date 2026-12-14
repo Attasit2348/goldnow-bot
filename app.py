@@ -192,6 +192,7 @@ def build_two_phase_plan(
 
 
 def send_telegram_alert(message: str):
+    return  # <-- เติมบรรทัดนี้เพื่อปิดแจ้งเตือนชั่วคราว (ลบออกเมื่อต้องการเปิด)
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
         return
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
