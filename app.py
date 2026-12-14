@@ -107,7 +107,7 @@ def build_two_phase_plan(
     total_capital: float = DEFAULT_CAPITAL,
     is_major_news: bool = False,
 ) -> dict:
-    """คำนวณแผนเข้าซื้อ-ทำกำไร เฟส 1 (ไม้ 1-2) และเงินสำรองแก้เกม เฟส 2 (ไม้ 3-4)"""
+    """คำนวณแผนเข้าซื้อ-ทำกำไร เฟส 1 (ไม้ 1-2) และเงินสำรองแก้เกม เฟส 2 (ไม้ 3-4) โดยไม้ 1 อยู่ใต้ราคาหน้ากระดานเสมอ"""
     spread = spread if spread > 0 else 80.0
     g1_cap, g2_cap, g3_cap = 10000.00, 10000.00, 20000.00
     g4_cap = round(max(0.0, total_capital - (g1_cap + g2_cap + g3_cap)), 2)
@@ -118,17 +118,27 @@ def build_two_phase_plan(
 
     rsi_extreme = rsi_1h > 65.0
     min_gap = max(280, round_gold(0.75 * atr_1h))
+    is_deep_bear = ("BEAR" in str(regime).upper()) and (rsi_1h < 30.0)
 
-    if "BEAR" in str(regime).upper() and rsi_1h < 30.0:
-        g1_entry = round_gold(min(bar_l_4h, prev_d_low))
-        raw_g2 = round_gold(min(fib500, ema200_1h))
-        g2_entry = min(raw_g2, g1_entry - max(260, round_gold(0.7 * atr_1h)))
+    # ไม้ที่ 1: คัดเฉพาะแนวรับที่ต่ำกว่าราคาขายออกปัจจุบันอย่างน้อย 40 บาท
+    max_g1_price = round_gold(sell_price - 40)
+    if is_deep_bear:
+        g1_candidates = [bar_l_4h, prev_d_low, fib500, fib618]
         first_resist = min(ema21_1h, ema50_1h)
     else:
-        g1_entry = round_gold(ema21_1h)
-        raw_g2 = round_gold(min(ema50_1h, fib382))
-        g2_entry = min(raw_g2, g1_entry - min_gap)
-        first_resist = prev_d_high if prev_d_high > g1_entry else ema200_1h
+        g1_candidates = [ema21_1h, ema50_1h, ema200_1h, fib382, fib500, fib618, prev_d_low, bar_l_4h]
+        resist_candidates = [x for x in [ema21_1h, ema50_1h, ema200_1h, prev_d_high] if x > sell_price]
+        first_resist = min(resist_candidates) if resist_candidates else (sell_price + 350)
+
+    valid_g1 = [round_gold(x) for x in g1_candidates if round_gold(x) <= max_g1_price]
+    g1_entry = max(valid_g1) if valid_g1 else round_gold(sell_price - 100)
+
+    # ไม้ที่ 2: คัดแนวรับถัดไปที่ต่ำกว่า (ไม้ที่ 1 - ระยะห่างขั้นต่ำ)
+    g2_gap_req = max(260, round_gold(0.7 * atr_1h)) if is_deep_bear else min_gap
+    max_g2_price = g1_entry - g2_gap_req
+    g2_candidates = [ema50_1h, ema200_1h, fib382, fib500, fib618, prev_d_low]
+    valid_g2 = [round_gold(x) for x in g2_candidates if round_gold(x) <= max_g2_price]
+    g2_entry = max(valid_g2) if valid_g2 else max_g2_price
 
     if fast_close_mode:
         g1_tp_bb_min, g1_tp_bb_max = g1_entry + 180, g1_entry + 240
