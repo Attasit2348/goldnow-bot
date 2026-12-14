@@ -416,26 +416,17 @@ def compute_dashboard_metrics(hsh: dict, df: pd.DataFrame, factor: float = DEFAU
     else:
         regime = "MIXED / TRANSITION"
 
-    # Swing Range & Fibonacci 240 bars (E18, C19, E19, C20)
+    # Swing Range & Fibonacci 240 bars (ล็อกวัดย่อหาแนวรับ High -> Low ตลอดเวลา)
     sub_240 = df.tail(240)
     range_high = float(sub_240["High_THB"].max())
     range_low = float(sub_240["Low_THB"].min())
-    idx_h = int(np.where(sub_240["High_THB"].values == range_high)[0][0])
-    idx_l = int(np.where(sub_240["Low_THB"].values == range_low)[0][0])
-    is_up = idx_h >= idx_l
+    swing_diff = range_high - range_low
 
-    if is_up:
-        fib_382 = round(range_high - (range_high - range_low) * 0.382, -1)
-        fib_500 = round(range_high - (range_high - range_low) * 0.500, -1)
-        fib_618 = round(range_high - (range_high - range_low) * 0.618, -1)
-        fib_dir = "(UP)"
-    else:
-        fib_382 = round(range_low + (range_high - range_low) * 0.382, -1)
-        fib_500 = round(range_low + (range_high - range_low) * 0.500, -1)
-        fib_618 = round(range_low + (range_high - range_low) * 0.618, -1)
-        fib_dir = "(DN)"
+    fib_382 = round(range_high - swing_diff * 0.382, -1)
+    fib_500 = round(range_high - swing_diff * 0.500, -1)
+    fib_618 = round(range_high - swing_diff * 0.618, -1)
 
-    fib_382_500_str = f"{fib_382:,.0f} / {fib_500:,.0f} {fib_dir}"
+    fib_382_500_str = f"{fib_382:,.0f} / {fib_500:,.0f} (SUP)"
 
     # Setup & Two-Phase Trade Plan (ตามคู่มือ 2 เฟส)
     if h1_confirmed == "BULL" and d1_trend == "BULL" and rsi14 > 50:
