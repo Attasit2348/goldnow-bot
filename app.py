@@ -8,7 +8,13 @@ import numpy as np
 from flask import Flask, render_template, jsonify, request
 
 app = Flask(__name__)
+from gold_monitor import monitor_bp, start_monitor_worker, update_gold_price
 
+app.register_blueprint(monitor_bp)
+start_monitor_worker(auto_fetch=False)
+
+# นำบรรทัดนี้ไปวางในฟังก์ชันดึงราคาเดิมของ app.py
+# update_gold_price(sell_price, buy_price)
 # ==========================================
 # CONFIGURATION (รองรับทั้งค่าเดิมและ Render Env)
 # ==========================================
