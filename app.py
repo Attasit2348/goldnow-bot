@@ -8,16 +8,8 @@ import numpy as np
 from flask import Flask, render_template, jsonify, request
 
 app = Flask(__name__)
-from gold_monitor import monitor_bp, start_monitor_worker, update_gold_price
 
-app.register_blueprint(monitor_bp)
-start_monitor_worker(auto_fetch=False)
-
-# นำบรรทัดนี้ไปวางในฟังก์ชันดึงราคาเดิมของ app.py
-# update_gold_price(sell_price, buy_price)
-# ==========================================
-# CONFIGURATION (รองรับทั้งค่าเดิมและ Render Env)
-# ==========================================
+# ==================== CONFIGURATION (รองรับทั้งค่าเดิมและ Render Env) ====================
 TELEGRAM_BOT_TOKEN = os.environ.get(
     "TELEGRAM_BOT_TOKEN", "8986056921:AAGRWD4YpmhnoHL47__TmzA6qa5JR4ShDHw"
 )
@@ -25,6 +17,17 @@ TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "6713234903")
 DEFAULT_FACTOR = float(os.environ.get("GOLD_FACTOR", "0.4735"))
 DEFAULT_CAPITAL = float(os.environ.get("DEFAULT_CAPITAL", "65619.75"))
 DEFAULT_RISK_PCT = float(os.environ.get("DEFAULT_RISK_PCT", "2.0"))
+
+# ==================== เชื่อมต่อระบบแจ้งเตือน /monitor ====================
+from gold_monitor import monitor_bp, start_monitor_worker, config as monitor_config
+
+if not monitor_config.get("tg_token"):
+    monitor_config["tg_token"] = TELEGRAM_BOT_TOKEN
+if not monitor_config.get("tg_chat"):
+    monitor_config["tg_chat"] = TELEGRAM_CHAT_ID
+
+app.register_blueprint(monitor_bp)
+start_monitor_worker(auto_fetch=True)
 
 BKK_TZ = timezone(timedelta(hours=7))
 
