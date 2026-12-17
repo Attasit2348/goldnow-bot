@@ -11,8 +11,12 @@ monitor_bp = Blueprint("gold_monitor", __name__, url_prefix="/monitor")
 # ==================== 1. การตั้งค่าระบบและค่าเริ่มต้น ====================
 API_URL = "https://apicheckpricev3.huasengheng.com/api/Values/GetPrice"
 CONFIG_FILE = "gold_monitor_config.json"
-FETCH_INTERVAL = 10  # ดึงราคาทุกๆ 10 วินาที
+FETCH_INTERVAL = 10  # ดึงราคาทุกๆ 10 วินาที (ใช้เมื่อ auto_fetch=True)
 TH_TZ = timezone(timedelta(hours=7))
+
+# รองรับทั้งชื่อ Env ของ app.py และ gold_monitor.py (ถ้าตั้งบน Render จะใช้ค่านี้เป็นหลักเสมอ)
+ENV_TG_TOKEN = (os.environ.get("TELEGRAM_BOT_TOKEN") or os.environ.get("TG_BOT_TOKEN") or "").strip()
+ENV_TG_CHAT = (os.environ.get("TELEGRAM_CHAT_ID") or os.environ.get("TG_CHAT_ID") or "").strip()
 
 state_lock = threading.Lock()
 
@@ -22,8 +26,8 @@ config = {
     "sell": float(os.environ.get("SELL_PRICE", 60000)),
     "buz_en": os.environ.get("BUZ_EN", "1") == "1",
     "buz_vol": int(os.environ.get("BUZ_VOL", 80)),
-    "tg_token": os.environ.get("TG_BOT_TOKEN", ""),
-    "tg_chat": os.environ.get("TG_CHAT_ID", ""),
+    "tg_token": "",
+    "tg_chat": "",
 }
 
 market_state = {
@@ -47,46 +51,82 @@ def get_th_time_str() -> str:
     return datetime.now(TH_TZ).strftime("%H:%M:%S")
 
 
+def get_tg_token() -> str:
+    return ENV_TG_TOKEN if ENV_TG_TOKEN else str(config.get("tg_token", "")).strip()
+
+
+def get_tg_chat() -> str:
+    return ENV_TG_CHAT if ENV_TG_CHAT else str(config.get("tg_chat", "")).strip()
+
+
 def load_config():
     global config
     if os.path.exists(CONFIG_FILE):
         try:
             with open(CONFIG_FILE, "r", encoding="utf-8") as f:
                 saved = json.load(f)
-                config.update(saved)
+            if isinstance(saved, dict):
+                for key in ("buy", "watch", "sell", "buz_en", "buz_vol"):
+                    if key in saved:
+                        config[key] = saved[key]
+                # อ่าน Token/Chat จากไฟล์เฉพาะกรณีไม่ได้ตั้ง Environment Variable บน Render
+                if not ENV_TG_TOKEN and saved.get("tg_token"):
+                    config["tg_token"] = str(saved["tg_token"]).strip()
+                if not ENV_TG_CHAT and saved.get("tg_chat"):
+                    config["tg_chat"] = str(saved["tg_chat"]).strip()
         except Exception as e:
-            print(f"[GoldMonitor Config Load Error] {e}")
+            print(f"[GoldMonitor Config Load Error] {type(e).__name__}")
 
 
 def save_config():
     try:
-        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-            json.dump(config, f, ensure_ascii=False, indent=2)
+        to_save = {
+            "buy": config["buy"],
+            "watch": config["watch"],
+            "sell": config["sell"],
+            "buz_en": config["buz_en"],
+            "buz_vol": config["buz_vol"],
+        }
+        # ไม่เขียน Token/Chat ลงไฟล์ JSON หากตั้งผ่าน Render Environment Variable
+        if not ENV_TG_TOKEN and config.get("tg_token"):
+            to_save["tg_token"] = str(config["tg_token"]).strip()
+        if not ENV_TG_CHAT and config.get("tg_chat"):
+            to_save["tg_chat"] = str(config["tg_chat"]).strip()
+
+        tmp_file = CONFIG_FILE + ".tmp"
+        with open(tmp_file, "w", encoding="utf-8") as f:
+            json.dump(to_save, f, ensure_ascii=False, indent=2)
+        os.replace(tmp_file, CONFIG_FILE)
     except Exception as e:
-        print(f"[GoldMonitor Config Save Error] {e}")
+        print(f"[GoldMonitor Config Save Error] {type(e).__name__}")
 
 
 # ==================== 2. ระบบแจ้งเตือน Telegram ====================
 def is_telegram_ready() -> bool:
-    token = str(config.get("tg_token", "")).strip()
-    chat = str(config.get("tg_chat", "")).strip()
-    return len(token) > 15 and len(chat) > 2
+    return len(get_tg_token()) > 15 and len(get_tg_chat()) > 2
 
 
-def send_telegram_message(message: str) -> bool:
-    if not is_telegram_ready():
-        return False
-    url = f"https://api.telegram.org/bot{config['tg_token'].strip()}/sendMessage"
+def send_telegram_message(message: str) -> tuple[bool, str]:
+    token = get_tg_token()
+    chat = get_tg_chat()
+    if len(token) <= 15 or len(chat) <= 2:
+        return False, "ยังไม่ได้ตั้งค่า Bot Token หรือ Chat ID"
+
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
     payload = {
-        "chat_id": config["tg_chat"].strip(),
+        "chat_id": chat,
         "text": message,
     }
     try:
         resp = requests.post(url, json=payload, timeout=10)
-        return resp.status_code == 200
+        if resp.status_code == 200:
+            return True, "OK"
+        print(f"[GoldMonitor Telegram Error] HTTP {resp.status_code}")
+        return False, f"Telegram ปฏิเสธคำขอ (HTTP {resp.status_code})"
     except Exception as e:
-        print(f"[GoldMonitor Telegram Error] {e}")
-        return False
+        # ใช้เฉพาะชื่อ exception เพื่อกัน URL ที่มี Token หลุดลง Logs
+        print(f"[GoldMonitor Telegram Error] {type(e).__name__}")
+        return False, f"เชื่อมต่อ Telegram ไม่ได้ ({type(e).__name__})"
 
 
 def check_price_alerts():
@@ -167,7 +207,7 @@ def check_price_alerts():
             watch_alert_sent = False
 
 
-# ==================== 3. ฟังก์ชันอัปเดตราคา (รองรับทั้งดึงเองและรับจาก app.py เดิม) ====================
+# ==================== 3. ฟังก์ชันอัปเดตราคา (รองรับทั้งดึงเองและรับจาก app.py) ====================
 def update_gold_price(new_sell: float, new_buy: float):
     """เรียกใช้ฟังก์ชันนี้จาก app.py เดิมได้ทันทีหากมีตัวดึงราคาอยู่แล้ว"""
     if new_sell <= 0:
@@ -208,7 +248,7 @@ def fetch_gold_price():
         new_buy = float(raw_buy) if raw_buy and raw_buy != "null" else 0.0
         update_gold_price(new_sell, new_buy)
     except Exception as e:
-        print(f"[GoldMonitor Fetch Error] {e}")
+        print(f"[GoldMonitor Fetch Error] {type(e).__name__}")
 
 
 def price_monitor_loop():
@@ -227,7 +267,7 @@ def start_monitor_worker(auto_fetch: bool = True):
             t.start()
 
 
-# ==================== 4. PWA Frontend (HTML/CSS/JS ธีมเดิม) ====================
+# ==================== 4. PWA Frontend (HTML/CSS/JS) ====================
 INDEX_HTML = """<!DOCTYPE html>
 <html lang="th">
 <head>
@@ -271,9 +311,16 @@ INDEX_HTML = """<!DOCTYPE html>
     .movement.same { color: #94a3b8; }
     .form-group { margin-bottom: 14px; }
     label { display: block; font-size: 14px; margin-bottom: 6px; color: #cbd5e1; }
-    input[type="number"], input[type="text"] { width: 100%; padding: 11px 14px; background: #0f172a; border: 1px solid #475569; border-radius: 10px; color: #fff; font-size: 15px; outline: none; }
-    input[type="number"]:focus, input[type="text"]:focus { border-color: #38bdf8; }
+    input[type="number"], input[type="text"], input[type="password"] { width: 100%; padding: 11px 14px; background: #0f172a; border: 1px solid #475569; border-radius: 10px; color: #fff; font-size: 15px; outline: none; }
+    input[type="number"]:focus, input[type="text"]:focus, input[type="password"]:focus { border-color: #38bdf8; }
+    input:disabled { opacity: 0.55; cursor: not-allowed; }
     #watchPrice:focus { border-color: #facc15; }
+    .secret-row { display: flex; gap: 8px; align-items: center; }
+    .secret-row input { flex: 1; }
+    .btn-toggle { width: auto; min-width: 62px; padding: 11px 10px; margin-top: 0; background: #334155; font-size: 13px; }
+    .btn-toggle:active { background: #475569; }
+    .field-hint { font-size: 11px; color: #94a3b8; margin-top: 5px; }
+    .field-hint.ok { color: #4ade80; }
     .range-container { display: flex; align-items: center; gap: 12px; }
     input[type="range"] { flex: 1; accent-color: #38bdf8; height: 6px; }
     .bright-val { min-width: 44px; text-align: right; font-weight: bold; color: #38bdf8; font-size: 15px; }
@@ -286,7 +333,7 @@ INDEX_HTML = """<!DOCTYPE html>
     .btn-row { display: flex; gap: 8px; margin-top: 10px; }
     .btn-test { background: #334155; font-size: 13px; padding: 11px 8px; margin-top: 0; flex: 1; }
     .btn-test:active { background: #475569; }
-    .toast { position: fixed; bottom: 25px; left: 50%; transform: translateX(-50%); background: #22c55e; color: #fff; padding: 10px 20px; border-radius: 20px; font-size: 14px; opacity: 0; transition: opacity 0.3s; pointer-events: none; z-index: 99; white-space: nowrap; }
+    .toast { position: fixed; bottom: 25px; left: 50%; transform: translateX(-50%); background: #22c55e; color: #fff; padding: 10px 20px; border-radius: 20px; font-size: 14px; opacity: 0; transition: opacity 0.3s; pointer-events: none; z-index: 99; white-space: nowrap; max-width: 92vw; overflow: hidden; text-overflow: ellipsis; }
     .toast.show { opacity: 1; }
   </style>
 </head>
@@ -301,7 +348,7 @@ INDEX_HTML = """<!DOCTYPE html>
     </div>
 
     <div class="audio-banner" id="audioBanner" onclick="unlockAudio()">
-      👆 แตะตรงนี้ 1 ครั้งเพื่อเปิดระบบเสียงเตือนบนมือถือ
+      👆 แตะตรงนี้ 1 ครั้งเพื่อเปิดระบบเสียงเตือน
     </div>
 
     <div class="price-box">
@@ -331,30 +378,30 @@ INDEX_HTML = """<!DOCTYPE html>
 
     <div class="form-group">
       <label>🔴 ราคาเป้าหมายขาย (Sell Target):</label>
-      <input type="number" id="sellPrice" step="50" placeholder="เช่น 64600">
+      <input type="number" id="sellPrice" step="50" placeholder="เช่น 60240">
     </div>
 
     <div class="form-group">
       <label>🟡 ราคาจุดเฝ้าระวัง (Watch Target):</label>
-      <input type="number" id="watchPrice" step="50" placeholder="เช่น 64500">
+      <input type="number" id="watchPrice" step="50" placeholder="เช่น 58950">
     </div>
 
     <div class="form-group">
       <label>🟢 ราคาเป้าหมายซื้อ (Buy Target):</label>
-      <input type="number" id="buyPrice" step="50" placeholder="เช่น 64400">
+      <input type="number" id="buyPrice" step="50" placeholder="เช่น 58490">
     </div>
 
     <div class="divider">🔔 ตั้งค่าเสียงแจ้งเตือนบนมือถือ</div>
 
     <div class="toggle-row">
       <span>เปิดใช้งานเสียงแจ้งเตือน</span>
-      <input type="checkbox" id="buzEnable">
+      <input type="checkbox" id="buzEnable" onchange="updateAudioBanner()">
     </div>
 
     <div class="form-group">
       <label>🔊 ระดับความดังเสียง (0 - 100%):</label>
       <div class="range-container">
-        <input type="range" id="buzVol" min="0" max="100" oninput="document.getElementById('volVal').innerText = this.value + '%'">
+        <input type="range" id="buzVol" min="0" max="100" oninput="document.getElementById('volVal').innerText = this.value + '%'; updateAudioBanner();">
         <span class="bright-val" id="volVal">--%</span>
       </div>
     </div>
@@ -363,12 +410,20 @@ INDEX_HTML = """<!DOCTYPE html>
 
     <div class="form-group">
       <label>Bot Token:</label>
-      <input type="text" id="tgToken" placeholder="123456789:ABCdefGHIjklMNOpqrsTUVwxyz">
+      <div class="secret-row">
+        <input type="password" id="tgToken" autocomplete="new-password" spellcheck="false" placeholder="วาง Token ใหม่เพื่อเปลี่ยนค่า">
+        <button type="button" class="btn-toggle" id="toggleTgToken" onclick="toggleSecret('tgToken', 'toggleTgToken')">แสดง</button>
+      </div>
+      <div class="field-hint" id="tgTokenHint">กำลังตรวจสอบสถานะ...</div>
     </div>
 
     <div class="form-group">
       <label>Chat ID:</label>
-      <input type="text" id="tgChat" placeholder="เช่น 123456789">
+      <div class="secret-row">
+        <input type="password" id="tgChat" autocomplete="new-password" spellcheck="false" placeholder="วาง Chat ID ใหม่เพื่อเปลี่ยนค่า">
+        <button type="button" class="btn-toggle" id="toggleTgChat" onclick="toggleSecret('tgChat', 'toggleTgChat')">แสดง</button>
+      </div>
+      <div class="field-hint" id="tgChatHint">กำลังตรวจสอบสถานะ...</div>
     </div>
 
     <button onclick="saveSettings()">💾 บันทึกการตั้งค่าทั้งหมด</button>
@@ -387,25 +442,93 @@ INDEX_HTML = """<!DOCTYPE html>
 
     let audioCtx = null;
     let lastAlertId = null;
+    let wakeLock = null;
 
-    function unlockAudio() {
+    function toggleSecret(inputId, btnId) {
+      const el = document.getElementById(inputId);
+      const btn = document.getElementById(btnId);
+      if (!el || !btn || el.disabled) return;
+      const isHidden = el.type === 'password';
+      el.type = isHidden ? 'text' : 'password';
+      btn.innerText = isHidden ? 'ซ่อน' : 'แสดง';
+    }
+
+    function ensureAudioCtx() {
       if (!audioCtx) {
-        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return null;
+        audioCtx = new AC();
+        audioCtx.addEventListener('statechange', updateAudioBanner);
       }
-      if (audioCtx.state === 'suspended') {
-        audioCtx.resume();
-      }
-      const banner = document.getElementById('audioBanner');
-      banner.innerText = '🔊 ระบบเสียงมือถือพร้อมทำงาน (เปิดจอค้างไว้ได้)';
-      banner.classList.add('unlocked');
+      return audioCtx;
+    }
 
-      if ('wakeLock' in navigator) {
-        navigator.wakeLock.request('screen').catch(() => {});
+    function updateAudioBanner() {
+      const banner = document.getElementById('audioBanner');
+      if (!banner) return;
+      const enabled = document.getElementById('buzEnable').checked;
+      const vol = Number(document.getElementById('buzVol').value || 0);
+
+      if (!enabled || vol <= 0) {
+        banner.innerText = '🔇 ปิดเสียงเตือนอยู่ (ติ๊กเปิดเสียงและตั้งความดังมากกว่า 0%)';
+        banner.classList.remove('unlocked');
+        return;
+      }
+      if (!audioCtx) {
+        banner.innerText = '👆 แตะตรงนี้ 1 ครั้งเพื่อเปิดระบบเสียงเตือน';
+        banner.classList.remove('unlocked');
+        return;
+      }
+      if (audioCtx.state === 'running') {
+        banner.innerText = '✅ ระบบเสียงพร้อมทำงานจริง (state: running)';
+        banner.classList.add('unlocked');
+      } else {
+        banner.innerText = '⚠️ เบราว์เซอร์ยังระงับเสียง (' + audioCtx.state + ') — แตะที่นี่อีกครั้ง';
+        banner.classList.remove('unlocked');
       }
     }
 
+    async function requestWakeLock() {
+      if ('wakeLock' in navigator && document.visibilityState === 'visible') {
+        try {
+          wakeLock = await navigator.wakeLock.request('screen');
+        } catch (e) {}
+      }
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && audioCtx && audioCtx.state === 'running') {
+        requestWakeLock();
+      }
+      updateAudioBanner();
+    });
+
+    async function unlockAudio() {
+      const ctx = ensureAudioCtx();
+      if (!ctx) {
+        showToast('เบราว์เซอร์นี้ไม่รองรับ Web Audio API', true);
+        return false;
+      }
+      try {
+        if (ctx.state === 'suspended') {
+          await ctx.resume();
+        }
+        if (ctx.state === 'running') {
+          // ปลุกฮาร์ดแวร์เสียงบนมือถือบางรุ่นด้วย buffer เงียบ 1 sample
+          const buf = ctx.createBuffer(1, 1, 22050);
+          const src = ctx.createBufferSource();
+          src.buffer = buf;
+          src.connect(ctx.destination);
+          src.start(0);
+          requestWakeLock();
+        }
+      } catch (e) {}
+      updateAudioBanner();
+      return ctx.state === 'running';
+    }
+
     function playTone(freq, durationMs, delayMs, volPercent) {
-      if (!audioCtx || volPercent <= 0) return;
+      if (!audioCtx || audioCtx.state !== 'running' || volPercent <= 0) return;
       const startTime = audioCtx.currentTime + (delayMs / 1000);
       const osc = audioCtx.createOscillator();
       const gain = audioCtx.createGain();
@@ -424,13 +547,31 @@ INDEX_HTML = """<!DOCTYPE html>
       osc.stop(startTime + (durationMs / 1000));
     }
 
-    function playAlertPattern(type) {
+    async function playAlertPattern(type) {
       const enabled = document.getElementById('buzEnable').checked;
-      const vol = Number(document.getElementById('buzVol').value || 80);
-      if (!enabled || vol <= 0) return;
+      const vol = Number(document.getElementById('buzVol').value || 0);
+      if (!enabled) {
+        if (type === 'TEST') showToast('กรุณาติ๊กเปิดใช้งานเสียงแจ้งเตือนก่อน', true);
+        return false;
+      }
+      if (vol <= 0) {
+        if (type === 'TEST') showToast('ความดังเสียงเป็น 0% กรุณาปรับขึ้นก่อน', true);
+        return false;
+      }
 
-      if (!audioCtx) unlockAudio();
-      if (audioCtx.state === 'suspended') audioCtx.resume();
+      if (!audioCtx) {
+        updateAudioBanner();
+        if (type === 'TEST') showToast('กรุณาแตะแถบเหลืองเปิดระบบเสียงก่อน', true);
+        return false;
+      }
+      if (audioCtx.state === 'suspended') {
+        try { await audioCtx.resume(); } catch (e) {}
+      }
+      updateAudioBanner();
+      if (audioCtx.state !== 'running') {
+        if (type === 'TEST') showToast('เบราว์เซอร์ยังระงับเสียง (' + audioCtx.state + ')', true);
+        return false;
+      }
 
       if (type === 'TEST') {
         playTone(2200, 130, 0, vol);
@@ -455,6 +596,7 @@ INDEX_HTML = """<!DOCTYPE html>
           playTone(3500, 100, base + 400, vol);
         }
       }
+      return true;
     }
 
     function showToast(msg, isError = false) {
@@ -462,7 +604,7 @@ INDEX_HTML = """<!DOCTYPE html>
       toast.innerText = msg;
       toast.style.background = isError ? '#ef4444' : '#22c55e';
       toast.classList.add('show');
-      setTimeout(() => toast.classList.remove('show'), 2500);
+      setTimeout(() => toast.classList.remove('show'), 2800);
     }
 
     function updateLedUI(ledState) {
@@ -487,6 +629,32 @@ INDEX_HTML = """<!DOCTYPE html>
         label.innerText = 'ราคาปรับลง';
       } else {
         label.innerText = 'ราคาทรงตัว';
+      }
+    }
+
+    function applySecretFieldState(inputId, btnId, hintId, isSet, fromEnv) {
+      const input = document.getElementById(inputId);
+      const btn = document.getElementById(btnId);
+      const hint = document.getElementById(hintId);
+
+      if (fromEnv) {
+        input.disabled = true;
+        btn.disabled = true;
+        input.placeholder = '🔒 ล็อกใช้งานผ่าน Render Env แล้ว';
+        hint.innerText = '✅ ปลอดภัย: อ่านค่าจาก Environment Variable (ไม่ส่งลงหน้าเว็บ)';
+        hint.className = 'field-hint ok';
+      } else {
+        input.disabled = false;
+        btn.disabled = false;
+        if (isSet) {
+          input.placeholder = 'บันทึกแล้ว (เว้นว่างเพื่อใช้ค่าเดิม)';
+          hint.innerText = '✅ บันทึกค่าไว้บนเซิร์ฟเวอร์แล้ว (ไม่แสดงค่าจริงเพื่อความปลอดภัย)';
+          hint.className = 'field-hint ok';
+        } else {
+          input.placeholder = 'ยังไม่ได้ตั้งค่า กรุณาวางข้อมูล';
+          hint.innerText = '⚠️ ยังไม่ได้กำหนดค่า (แนะนำให้ตั้งผ่าน Render Environment)';
+          hint.className = 'field-hint';
+        }
       }
     }
 
@@ -525,6 +693,8 @@ INDEX_HTML = """<!DOCTYPE html>
           }
 
           updateLedUI(data.led_state);
+          applySecretFieldState('tgToken', 'toggleTgToken', 'tgTokenHint', data.tg_token_set, data.tg_token_from_env);
+          applySecretFieldState('tgChat', 'toggleTgChat', 'tgChatHint', data.tg_chat_set, data.tg_chat_from_env);
 
           if (isInitial) {
             document.getElementById('buyPrice').value = data.buy;
@@ -533,9 +703,8 @@ INDEX_HTML = """<!DOCTYPE html>
             document.getElementById('buzEnable').checked = data.buz_en;
             document.getElementById('buzVol').value = data.buz_vol;
             document.getElementById('volVal').innerText = data.buz_vol + '%';
-            document.getElementById('tgToken').value = data.tg_token;
-            document.getElementById('tgChat').value = data.tg_chat;
             lastAlertId = data.alert_event_id;
+            updateAudioBanner();
           } else if (lastAlertId !== null && data.alert_event_id > lastAlertId) {
             lastAlertId = data.alert_event_id;
             playAlertPattern(data.alert_type);
@@ -547,17 +716,24 @@ INDEX_HTML = """<!DOCTYPE html>
     refreshData(true);
     setInterval(() => refreshData(false), 5000);
 
-    function saveSettings() {
-      unlockAudio();
+    async function saveSettings() {
+      await unlockAudio();
       const payload = {
         buy: Number(document.getElementById('buyPrice').value),
         watch: Number(document.getElementById('watchPrice').value),
         sell: Number(document.getElementById('sellPrice').value),
         buz_en: document.getElementById('buzEnable').checked,
-        buz_vol: Number(document.getElementById('buzVol').value),
-        tg_token: document.getElementById('tgToken').value.trim(),
-        tg_chat: document.getElementById('tgChat').value.trim()
+        buz_vol: Number(document.getElementById('buzVol').value)
       };
+
+      const tokenInput = document.getElementById('tgToken');
+      const chatInput = document.getElementById('tgChat');
+      if (!tokenInput.disabled && tokenInput.value.trim() !== '') {
+        payload.tg_token = tokenInput.value.trim();
+      }
+      if (!chatInput.disabled && chatInput.value.trim() !== '') {
+        payload.tg_chat = chatInput.value.trim();
+      }
 
       fetch('/monitor/api/save', {
         method: 'POST',
@@ -566,24 +742,39 @@ INDEX_HTML = """<!DOCTYPE html>
       })
         .then(res => res.json())
         .then(() => {
+          // เคลียร์ช่องและซ่อนกลับเป็น password เสมอหลังบันทึก
+          tokenInput.value = '';
+          tokenInput.type = 'password';
+          document.getElementById('toggleTgToken').innerText = 'แสดง';
+          chatInput.value = '';
+          chatInput.type = 'password';
+          document.getElementById('toggleTgChat').innerText = 'แสดง';
+
           showToast('บันทึกข้อมูลสำเร็จ!');
           refreshData(false);
-        });
+        })
+        .catch(() => showToast('บันทึกไม่สำเร็จ ลองใหม่อีกครั้ง', true));
     }
 
-    function testBuzzer() {
-      unlockAudio();
-      playAlertPattern('TEST');
-      showToast('กำลังทดสอบเสียงบนมือถือ...');
+    async function testBuzzer() {
+      const ok = await unlockAudio();
+      if (!ok) {
+        showToast('ปลดล็อกเสียงไม่สำเร็จ เช็กสิทธิ์ Sound ของเบราว์เซอร์', true);
+        return;
+      }
+      const played = await playAlertPattern('TEST');
+      if (played) showToast('ส่งเสียงทดสอบแล้ว (state: running)');
     }
 
     function testTelegram() {
       showToast('กำลังส่งข้อความทดสอบ...');
       fetch('/monitor/api/test_tg', { method: 'POST' })
-        .then(res => {
+        .then(async res => {
+          const data = await res.json().catch(() => ({}));
           if (res.ok) showToast('ส่งข้อความเข้า Telegram สำเร็จ!');
-          else showToast('ส่งไม่สำเร็จ เช็ก Token / Chat ID', true);
-        });
+          else showToast(data.reason || 'ส่งไม่สำเร็จ เช็ก Token / Chat ID', true);
+        })
+        .catch(() => showToast('เชื่อมต่อเซิร์ฟเวอร์ไม่ได้', true));
     }
   </script>
 </body>
@@ -656,6 +847,7 @@ def get_status():
         else:
             led_state = "OFF"
 
+        # ไม่ส่งค่า tg_token / tg_chat จริงกลับไปยังเบราว์เซอร์
         return jsonify({
             "sell_price": round(cur_sell),
             "buy_price": round(cur_buy),
@@ -666,8 +858,10 @@ def get_status():
             "buz_en": config["buz_en"],
             "buz_vol": config["buz_vol"],
             "tg_ready": is_telegram_ready(),
-            "tg_token": config["tg_token"],
-            "tg_chat": config["tg_chat"],
+            "tg_token_set": len(get_tg_token()) > 15,
+            "tg_token_from_env": bool(ENV_TG_TOKEN),
+            "tg_chat_set": len(get_tg_chat()) > 2,
+            "tg_chat_from_env": bool(ENV_TG_CHAT),
             "movement": mov,
             "led_state": led_state,
             "last_update": market_state["last_update"],
@@ -682,20 +876,30 @@ def update_config():
     data = request.get_json(silent=True) or {}
 
     with state_lock:
-        if "buy" in data:
-            config["buy"] = float(data["buy"])
-        if "watch" in data:
-            config["watch"] = float(data["watch"])
-        if "sell" in data:
-            config["sell"] = float(data["sell"])
+        for key in ("buy", "watch", "sell"):
+            if key in data and data[key] is not None and data[key] != "":
+                try:
+                    config[key] = max(0.0, float(data[key]))
+                except (ValueError, TypeError):
+                    pass
+
         if "buz_en" in data:
             config["buz_en"] = bool(data["buz_en"])
-        if "buz_vol" in data:
-            config["buz_vol"] = max(0, min(100, int(data["buz_vol"])))
-        if "tg_token" in data:
-            config["tg_token"] = str(data["tg_token"]).strip()
-        if "tg_chat" in data:
-            config["tg_chat"] = str(data["tg_chat"]).strip()
+        if "buz_vol" in data and data["buz_vol"] is not None:
+            try:
+                config["buz_vol"] = max(0, min(100, int(data["buz_vol"])))
+            except (ValueError, TypeError):
+                pass
+
+        # อัปเดต Token/Chat เฉพาะเมื่อไม่ได้ล็อกจาก Render Env และผู้ใช้พิมพ์ค่าใหม่มาจริง
+        if not ENV_TG_TOKEN and "tg_token" in data:
+            new_tok = str(data["tg_token"]).strip()
+            if new_tok:
+                config["tg_token"] = new_tok
+        if not ENV_TG_CHAT and "tg_chat" in data:
+            new_chat = str(data["tg_chat"]).strip()
+            if new_chat:
+                config["tg_chat"] = new_chat
 
         buy_alert_sent = False
         watch_alert_sent = False
@@ -710,6 +914,9 @@ def update_config():
 
 @monitor_bp.route("/api/test_tg", methods=["POST"])
 def test_tg():
+    if not is_telegram_ready():
+        return jsonify({"status": "FAILED", "reason": "ยังไม่ได้ตั้งค่า Bot Token / Chat ID"}), 400
+
     with state_lock:
         cur_sell = int(round(market_state["sell_price"]))
         cur_buy = int(round(market_state["buy_price"]))
@@ -723,6 +930,7 @@ def test_tg():
         f"รับซื้อคืน (เราขาย): {cur_buy:,} บาท\n"
         f"เป้าขาย: {t_sell:,} | เฝ้าระวัง: {t_watch:,} | เป้าซื้อ: {t_buy:,}"
     )
-    if send_telegram_message(msg):
+    ok, reason = send_telegram_message(msg)
+    if ok:
         return jsonify({"status": "OK"})
-    return jsonify({"status": "FAILED"}), 500
+    return jsonify({"status": "FAILED", "reason": reason}), 502
