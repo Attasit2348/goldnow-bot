@@ -273,8 +273,8 @@ def build_ohlc_from_ticks(df_ticks: pd.DataFrame, tf_key: str) -> pd.DataFrame:
 
     # วิธีแปลง Unix timestamp (seconds) ที่รองรับ Pandas 1.x / 2.x / 3.x ทุกความละเอียดเวลา
     ohlc["open_ts"] = (
-        ohlc.index.tz_convert("UTC") - pd.Timestamp("1970-01-01", tz="UTC")
-    ).total_seconds().astype("int64")
+        (ohlc.index.tz_convert("UTC") - pd.Timestamp("1970-01-01", tz="UTC")) // pd.Timedelta("1s")
+    ).astype("int64")
     ohlc["close_ts"] = ohlc["open_ts"] + tf_sec
     return ohlc
 
@@ -1213,7 +1213,7 @@ INDEX_HTML = """<!DOCTYPE html>
   <link rel="icon" href="/icons/icon-192.png" type="image/png">
   <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
   <title>Thai Gold 96.5% Analyst v3.2 (HSH Direct)</title>
-  <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
+  <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js" onerror="this.onerror=null;var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js';s.onload=function(){if(window.onChartLibLoaded)window.onChartLibLoaded();};document.head.appendChild(s);"></script>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
     body { background: #0f172a; color: #f1f5f9; padding: 12px; min-height: 100vh; }
@@ -1385,77 +1385,134 @@ INDEX_HTML = """<!DOCTYPE html>
     const layers = { ema: true, vwap: true, day: true, rng: true, fib: true, plan: true, sig: true };
 
     const container = document.getElementById('chart');
-    const chart = LightweightCharts.createChart(container, {
-      layout: { background: { type: 'solid', color: '#0f172a' }, textColor: '#cbd5e1' },
-      grid: { vertLines: { color: '#1e293b' }, horzLines: { color: '#1e293b' } },
-      crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
-      rightPriceScale: { borderColor: '#334155' },
-      timeScale: {
-        borderColor: '#334155', timeVisible: true, secondsVisible: false,
-        tickMarkFormatter: (time) => {
-          const d = new Date(time * 1000);
-          return currentTF === '1d' ? TH_DAY_FMT.format(d) : TH_OFFSET_FMT.format(d);
-        }
-      },
-      localization: {
-        timeFormatter: (time) => {
-          const d = new Date(time * 1000);
-          return currentTF === '1d' ? TH_DAY_FMT.format(d) : TH_OFFSET_FMT.format(d) + ' น.';
-        }
+    let chart = null;
+    let candleSeries = null;
+    let sEma21, sEma50, sEma200, sVwap, sPDH, sPDL, sRH, sRL, sFib382, sFib500, sFib618, sPlanE, sPlanSL, sPlanTP1, sPlanTP2;
+    let chartInitError = '';
+
+    function initChart() {
+      if (chart) return true;
+      if (typeof LightweightCharts === 'undefined') {
+        chartInitError = 'กำลังรอไลบรารีกราฟ (CDN) — ตาราง Dashboard ยังทำงานได้ปกติ';
+        return false;
       }
-    });
+      try {
+        chart = LightweightCharts.createChart(container, {
+          layout: { background: { type: 'solid', color: '#0f172a' }, textColor: '#cbd5e1' },
+          grid: { vertLines: { color: '#1e293b' }, horzLines: { color: '#1e293b' } },
+          crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+          rightPriceScale: { borderColor: '#334155' },
+          timeScale: {
+            borderColor: '#334155', timeVisible: true, secondsVisible: false,
+            tickMarkFormatter: (time) => {
+              const d = new Date(time * 1000);
+              return currentTF === '1d' ? TH_DAY_FMT.format(d) : TH_OFFSET_FMT.format(d);
+            }
+          },
+          localization: {
+            timeFormatter: (time) => {
+              const d = new Date(time * 1000);
+              return currentTF === '1d' ? TH_DAY_FMT.format(d) : TH_OFFSET_FMT.format(d) + ' น.';
+            }
+          }
+        });
 
-    const candleSeries = chart.addCandlestickSeries({
-      upColor: '#00af6e', downColor: '#e14146', borderVisible: true,
-      wickUpColor: '#00af6e', wickDownColor: '#e14146',
-      borderUpColor: '#00af6e', borderDownColor: '#e14146'
-    });
+        candleSeries = chart.addCandlestickSeries({
+          upColor: '#00af6e', downColor: '#e14146', borderVisible: true,
+          wickUpColor: '#00af6e', wickDownColor: '#e14146',
+          borderUpColor: '#00af6e', borderDownColor: '#e14146'
+        });
 
-    const makeLine = (color, width = 1, style = 0) => chart.addLineSeries({
-      color, lineWidth: width, lineStyle: style,
-      priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false
-    });
+        const makeLine = (color, width = 1, style = 0) => chart.addLineSeries({
+          color, lineWidth: width, lineStyle: style,
+          priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false
+        });
 
-    const sEma21 = makeLine('#14bedc', 2);
-    const sEma50 = makeLine('#ff9119', 2);
-    const sEma200 = makeLine('#cd37e6', 2);
-    const sVwap = makeLine('#ffd223', 2);
-    const sPDH = makeLine('rgba(245,70,80,0.85)', 1, 2);
-    const sPDL = makeLine('rgba(50,205,50,0.85)', 1, 2);
-    const sRH = makeLine('rgba(232,121,249,0.75)', 1, 1);
-    const sRL = makeLine('rgba(34,211,238,0.75)', 1, 1);
-    const sFib382 = makeLine('rgba(251,146,60,0.65)', 1, 2);
-    const sFib500 = makeLine('rgba(250,204,21,0.75)', 1, 2);
-    const sFib618 = makeLine('rgba(249,115,22,0.9)', 1, 2);
-    const sPlanE = makeLine('#ffffff', 2, 0);
-    const sPlanSL = makeLine('#f54650', 2, 0);
-    const sPlanTP1 = makeLine('#3cd287', 1, 2);
-    const sPlanTP2 = makeLine('#14aa5f', 2, 0);
+        sEma21 = makeLine('#14bedc', 2);
+        sEma50 = makeLine('#ff9119', 2);
+        sEma200 = makeLine('#cd37e6', 2);
+        sVwap = makeLine('#ffd223', 2);
+        sPDH = makeLine('rgba(245,70,80,0.85)', 1, 2);
+        sPDL = makeLine('rgba(50,205,50,0.85)', 1, 2);
+        sRH = makeLine('rgba(232,121,249,0.75)', 1, 1);
+        sRL = makeLine('rgba(34,211,238,0.75)', 1, 1);
+        sFib382 = makeLine('rgba(251,146,60,0.65)', 1, 2);
+        sFib500 = makeLine('rgba(250,204,21,0.75)', 1, 2);
+        sFib618 = makeLine('rgba(249,115,22,0.9)', 1, 2);
+        sPlanE = makeLine('#ffffff', 2, 0);
+        sPlanSL = makeLine('#f54650', 2, 0);
+        sPlanTP1 = makeLine('#3cd287', 1, 2);
+        sPlanTP2 = makeLine('#14aa5f', 2, 0);
+
+        chart.subscribeCrosshairMove(param => {
+          if (!param || !param.time) {
+            if (lastCandles.length) updateLegend(lastCandles[lastCandles.length - 1]);
+            return;
+          }
+          const match = legendByTime.get(param.time);
+          if (match) updateLegend(match);
+        });
+
+        if (typeof ResizeObserver !== 'undefined') {
+          new ResizeObserver(() => {
+            if (chart && container.clientWidth > 0 && container.clientHeight > 0) {
+              chart.applyOptions({ width: container.clientWidth, height: container.clientHeight });
+            }
+          }).observe(container);
+        }
+
+        chartInitError = '';
+        return true;
+      } catch (e) {
+        chart = null;
+        chartInitError = 'เริ่มกราฟไม่สำเร็จ: ' + (e && e.message ? e.message : e);
+        console.error('Chart init error:', e);
+        return false;
+      }
+    }
 
     function toSeriesData(rows, key) {
-      return rows.map(r => (r[key] !== null && r[key] !== undefined) ? { time: r.time, value: r[key] } : { time: r.time });
+      return rows
+        .filter(r => r[key] !== null && r[key] !== undefined && Number.isFinite(Number(r[key])))
+        .map(r => ({ time: r.time, value: Number(r[key]) }));
+    }
+
+    function safeSetData(series, data) {
+      if (!series) return;
+      try { series.setData(data); } catch (e) { console.error('Series error:', e); }
     }
 
     function applySeries() {
-      candleSeries.setData(lastCandles.map(r => ({ time: r.time, open: r.open, high: r.high, low: r.low, close: r.close })));
-      sEma21.setData(layers.ema ? toSeriesData(lastCandles, 'ema21') : []);
-      sEma50.setData(layers.ema ? toSeriesData(lastCandles, 'ema50') : []);
-      sEma200.setData(layers.ema ? toSeriesData(lastCandles, 'ema200') : []);
-      sVwap.setData(layers.vwap ? toSeriesData(lastCandles, 'vwap') : []);
-      sPDH.setData(layers.day ? toSeriesData(lastCandles, 'pdh') : []);
-      sPDL.setData(layers.day ? toSeriesData(lastCandles, 'pdl') : []);
-      sRH.setData(layers.rng ? toSeriesData(lastCandles, 'range_high') : []);
-      sRL.setData(layers.rng ? toSeriesData(lastCandles, 'range_low') : []);
-      sFib382.setData(layers.fib ? toSeriesData(lastCandles, 'fib382') : []);
-      sFib500.setData(layers.fib ? toSeriesData(lastCandles, 'fib500') : []);
-      sFib618.setData(layers.fib ? toSeriesData(lastCandles, 'fib618') : []);
-      sPlanE.setData(layers.plan ? toSeriesData(lastCandles, 'plan_entry') : []);
-      sPlanSL.setData(layers.plan ? toSeriesData(lastCandles, 'plan_sl') : []);
-      sPlanTP1.setData(layers.plan ? toSeriesData(lastCandles, 'plan_tp1') : []);
-      sPlanTP2.setData(layers.plan ? toSeriesData(lastCandles, 'plan_tp2') : []);
-      candleSeries.setMarkers(layers.sig ? lastMarkers : []);
-      legendByTime = new Map(lastCandles.map(r => [r.time, r]));
-      if (lastCandles.length) updateLegend(lastCandles[lastCandles.length - 1]);
+      if (!initChart()) {
+        if (chartInitError) document.getElementById('legendBar').innerText = chartInitError;
+        return;
+      }
+      const validCandles = Array.isArray(lastCandles)
+        ? lastCandles.filter(r => r && Number.isFinite(Number(r.time)) && Number.isFinite(Number(r.open)) && Number.isFinite(Number(r.high)) && Number.isFinite(Number(r.low)) && Number.isFinite(Number(r.close)))
+        : [];
+      safeSetData(candleSeries, validCandles.map(r => ({ time: r.time, open: r.open, high: r.high, low: r.low, close: r.close })));
+      safeSetData(sEma21, layers.ema ? toSeriesData(validCandles, 'ema21') : []);
+      safeSetData(sEma50, layers.ema ? toSeriesData(validCandles, 'ema50') : []);
+      safeSetData(sEma200, layers.ema ? toSeriesData(validCandles, 'ema200') : []);
+      safeSetData(sVwap, layers.vwap ? toSeriesData(validCandles, 'vwap') : []);
+      safeSetData(sPDH, layers.day ? toSeriesData(validCandles, 'pdh') : []);
+      safeSetData(sPDL, layers.day ? toSeriesData(validCandles, 'pdl') : []);
+      safeSetData(sRH, layers.rng ? toSeriesData(validCandles, 'range_high') : []);
+      safeSetData(sRL, layers.rng ? toSeriesData(validCandles, 'range_low') : []);
+      safeSetData(sFib382, layers.fib ? toSeriesData(validCandles, 'fib382') : []);
+      safeSetData(sFib500, layers.fib ? toSeriesData(validCandles, 'fib500') : []);
+      safeSetData(sFib618, layers.fib ? toSeriesData(validCandles, 'fib618') : []);
+      safeSetData(sPlanE, layers.plan ? toSeriesData(validCandles, 'plan_entry') : []);
+      safeSetData(sPlanSL, layers.plan ? toSeriesData(validCandles, 'plan_sl') : []);
+      safeSetData(sPlanTP1, layers.plan ? toSeriesData(validCandles, 'plan_tp1') : []);
+      safeSetData(sPlanTP2, layers.plan ? toSeriesData(validCandles, 'plan_tp2') : []);
+      try {
+        candleSeries.setMarkers(layers.sig && Array.isArray(lastMarkers) ? lastMarkers : []);
+      } catch (e) {
+        console.error('Markers error:', e);
+      }
+      legendByTime = new Map(validCandles.map(r => [r.time, r]));
+      if (validCandles.length) updateLegend(validCandles[validCandles.length - 1]);
     }
 
     function updateLegend(row) {
@@ -1466,20 +1523,14 @@ INDEX_HTML = """<!DOCTYPE html>
         `VWAP ${row.vwap?.toLocaleString() ?? '-'}  |  RSI ${row.rsi ?? '-'}  ADX ${row.adx ?? '-'}`;
     }
 
-    chart.subscribeCrosshairMove(param => {
-      if (!param || !param.time) {
-        if (lastCandles.length) updateLegend(lastCandles[lastCandles.length - 1]);
-        return;
+    initChart();
+    window.onChartLibLoaded = function() {
+      initChart();
+      applySeries();
+      if (chart && lastCandles.length) {
+        try { chart.timeScale().fitContent(); } catch (e) {}
       }
-      const match = legendByTime.get(param.time);
-      if (match) updateLegend(match);
-    });
-
-    new ResizeObserver(() => {
-      if (container.clientWidth > 0 && container.clientHeight > 0) {
-        chart.applyOptions({ width: container.clientWidth, height: container.clientHeight });
-      }
-    }).observe(container);
+    };
 
     function trendClass(t) { return t === 'BULL' ? 'c-good' : (t === 'BEAR' ? 'c-bad' : 'c-warn'); }
     function setCell(id, text, cls = 'val') {
@@ -1563,7 +1614,10 @@ INDEX_HTML = """<!DOCTYPE html>
         url += '&rev=' + encodeURIComponent(lastAnalysisRev);
       }
       fetch(url)
-        .then(res => res.json())
+        .then(res => {
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          return res.json();
+        })
         .then(data => {
           if (data.unchanged) {
             if (data.backup) renderBackup(data.backup);
@@ -1572,15 +1626,28 @@ INDEX_HTML = """<!DOCTYPE html>
           if (data.rev !== undefined) lastAnalysisRev = data.rev;
           lastCandles = data.candles || [];
           lastMarkers = data.markers || [];
-          applySeries();
           renderDashboard(data.dashboard);
           renderBackup(data.backup);
-          if (firstLoad && lastCandles.length) {
-            chart.timeScale().fitContent();
-            firstLoad = false;
+          try {
+            applySeries();
+          } catch (e) {
+            console.error('applySeries error:', e);
+            document.getElementById('legendBar').innerText = 'แสดงกราฟผิดพลาด: ' + (e && e.message ? e.message : e);
+          }
+          if (!lastCandles.length && !chartInitError) {
+            document.getElementById('legendBar').innerText = 'กำลังรอข้อมูลราคาทองคำรอบแรกจาก HSH API...';
+          }
+          if (firstLoad && chart && lastCandles.length) {
+            try {
+              chart.timeScale().fitContent();
+              firstLoad = false;
+            } catch (e) {}
           }
         })
-        .catch(() => {});
+        .catch(err => {
+          console.error('fetchAnalysis error:', err);
+          document.getElementById('legendBar').innerText = '⚠️ โหลดข้อมูล /api/analysis ไม่สำเร็จ: ' + (err && err.message ? err.message : err);
+        });
     }
 
     function setTF(tf) {
@@ -1783,13 +1850,18 @@ def get_analysis():
     if tf not in TF_CONFIG:
         tf = "1h"
     client_rev = request.args.get("rev", "").strip()
+    is_unchanged = False
     with state_lock:
         cur_rev = analysis_rev
         if client_rev and client_rev.isdigit() and int(client_rev) == cur_rev:
-            return jsonify({"unchanged": True, "rev": cur_rev, "backup": get_backup_summary()})
-        candles = ohlc_candles.get(tf, [])
-        markers = chart_markers.get(tf, [])
-        dash = dashboard_data.get(tf, {})
+            is_unchanged = True
+        else:
+            candles = ohlc_candles.get(tf, [])
+            markers = chart_markers.get(tf, [])
+            dash = dashboard_data.get(tf, {})
+    backup_summary = get_backup_summary()
+    if is_unchanged:
+        return jsonify({"unchanged": True, "rev": cur_rev, "backup": backup_summary})
     return jsonify({
         "tf": tf,
         "rev": cur_rev,
@@ -1797,7 +1869,7 @@ def get_analysis():
         "candles": candles,
         "markers": markers,
         "dashboard": dash,
-        "backup": get_backup_summary(),
+        "backup": backup_summary,
     })
 
 
