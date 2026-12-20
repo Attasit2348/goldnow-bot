@@ -5,33 +5,49 @@ import time
 import os
 import json
 import math
+import hmac
 import signal
 import atexit
 import numpy as np
 import pandas as pd
 from datetime import datetime, timezone, timedelta
 from backup_manager import restore_file, backup_file
-from gold_monitor import monitor_bp, start_monitor_worker, update_gold_price
+from gold_monitor import monitor_bp, start_monitor_worker, update_gold_price, flush_config_backup
+from pwa_assets import get_icon_png, build_root_manifest, build_sw_js, OFFLINE_HTML
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024  # จำกัดอัปโหลดไม่เกิน 10 MB
 app.register_blueprint(monitor_bp)
 
 # ==================== 1. การตั้งค่าระบบ (Env Vars / Pine v3.2 Params) ====================
-TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
-BACKUP_ADMIN_KEY = os.environ.get("BACKUP_ADMIN_KEY", "").strip()
+APP_VERSION = "3.2.2-pwa"
+TELEGRAM_BOT_TOKEN = (os.environ.get("TELEGRAM_BOT_TOKEN") or os.environ.get("TG_BOT_TOKEN") or "").strip()
+TELEGRAM_CHAT_ID = (os.environ.get("TELEGRAM_CHAT_ID") or os.environ.get("TG_CHAT_ID") or "").strip()
+BACKUP_ADMIN_KEY = (os.environ.get("BACKUP_ADMIN_KEY") or os.environ.get("MONITOR_ADMIN_KEY") or "").strip()
+
+# วันหยุดตลาดเพิ่มเติมในรูปแบบ YYYY-MM-DD คั่นด้วยลูกน้ำ (เช่น 2026-12-31,2027-01-01)
+MARKET_HOLIDAYS = {
+    d.strip() for d in os.environ.get("MARKET_HOLIDAYS", "").split(",") if d.strip()
+}
 
 HSH_API_URL = "https://apicheckpricev3.huasengheng.com/api/Values/GetPrice"
 TICKS_FILE = "gold_ticks.json"
+WORKER_LOCK_FILE = os.environ.get("WORKER_LOCK_FILE", ".goldnow_worker.lock")
 TH_TZ = timezone(timedelta(hours=7))
 
-FETCH_INTERVAL = int(os.environ.get("FETCH_INTERVAL", "5"))
-REBUILD_MIN_INTERVAL = int(os.environ.get("REBUILD_MIN_INTERVAL", "15"))
-UNCHANGED_TICK_INTERVAL = int(os.environ.get("UNCHANGED_TICK_INTERVAL", "300"))
-TICK_RETENTION_DAYS = int(os.environ.get("TICK_RETENTION_DAYS", "60"))
-MAX_TICKS = int(os.environ.get("MAX_TICKS", "80000"))
-BACKUP_INTERVAL_MIN = int(os.environ.get("BACKUP_INTERVAL_MIN", "30"))
-LOOKBACK_BARS = int(os.environ.get("LOOKBACK_BARS", "500"))
+FETCH_INTERVAL = max(2, int(os.environ.get("FETCH_INTERVAL", "5")))
+REBUILD_MIN_INTERVAL = max(5, int(os.environ.get("REBUILD_MIN_INTERVAL", "15")))
+UNCHANGED_TICK_INTERVAL = max(30, int(os.environ.get("UNCHANGED_TICK_INTERVAL", "300")))
+TICK_RETENTION_DAYS = max(1, int(os.environ.get("TICK_RETENTION_DAYS", "60")))
+MAX_TICKS = max(1000, int(os.environ.get("MAX_TICKS", "80000")))
+BACKUP_INTERVAL_MIN = max(1, int(os.environ.get("BACKUP_INTERVAL_MIN", "30")))
+MANUAL_BACKUP_COOLDOWN_SEC = max(5, int(os.environ.get("MANUAL_BACKUP_COOLDOWN_SEC", "15")))
+LOOKBACK_BARS = max(50, int(os.environ.get("LOOKBACK_BARS", "500")))
 
 # พารามิเตอร์จาก Pine Script: Thai Gold 96.5% Analyst v3.2 (Fast MTF)
 ROUND_STEP = float(os.environ.get("ROUND_STEP", "10.0"))
@@ -67,10 +83,21 @@ TF_CONFIG = {
 # ==================== 2. Shared State & Locks ====================
 state_lock = threading.Lock()
 backup_lock = threading.Lock()
+shutdown_event = threading.Event()
+_http = requests.Session()
+_worker_lock_fp = None
+
+start_ts = time.time()
 worker_started = False
+is_bg_owner = False
 shutdown_backed_up = False
+last_manual_backup_ts = 0.0
 
 raw_ticks = []
+ticks_version = 0
+analysis_rev = 0
+last_rebuild_sig = None
+
 ohlc_candles = {"1h": [], "4h": [], "1d": []}
 chart_markers = {"1h": [], "4h": [], "1d": []}
 dashboard_data = {"1h": {}, "4h": {}, "1d": {}}
@@ -88,6 +115,14 @@ latest_price_data = {
     "ticks_count": 0,
 }
 
+health_state = {
+    "last_fetch_ok_ts": 0.0,
+    "last_http_status": None,
+    "fetch_errors": 0,
+    "consecutive_errors": 0,
+    "last_error": "",
+}
+
 backup_state = {
     "last_local_save": "-",
     "last_remote_backup": "-",
@@ -96,6 +131,28 @@ backup_state = {
 }
 
 last_alerted_bar_ts = None
+
+
+def log_msg(tag: str, msg: str):
+    ts = datetime.now(TH_TZ).strftime("%H:%M:%S")
+    print(f"[{ts}] [{tag}] {msg}", flush=True)
+
+
+def is_market_closed(now_dt: datetime) -> bool:
+    return (now_dt.weekday() in (5, 6)) or (now_dt.strftime("%Y-%m-%d") in MARKET_HOLIDAYS)
+
+
+def is_admin_authorized() -> bool:
+    if not BACKUP_ADMIN_KEY:
+        return True
+    req_key = (
+        request.headers.get("X-Backup-Key")
+        or request.headers.get("X-Admin-Key")
+        or ""
+    ).strip()
+    if not req_key:
+        return False
+    return hmac.compare_digest(req_key, BACKUP_ADMIN_KEY)
 
 
 # ==================== 3. Helper Functions ====================
@@ -165,12 +222,13 @@ def parse_price(val):
     if val is None:
         return 0.0
     if isinstance(val, (int, float)):
-        return float(val)
+        return float(val) if math.isfinite(val) else 0.0
     clean_str = str(val).replace(",", "").strip()
     if not clean_str or clean_str.lower() == "null":
         return 0.0
     try:
-        return float(clean_str)
+        v = float(clean_str)
+        return v if math.isfinite(v) else 0.0
     except ValueError:
         return 0.0
 
@@ -181,19 +239,18 @@ def send_telegram_alert(message):
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
     payload = {"chat_id": TELEGRAM_CHAT_ID, "text": message}
     try:
-        resp = requests.post(url, json=payload, timeout=8)
+        resp = _http.post(url, json=payload, timeout=8)
         if resp.status_code != 200:
-            print(f"[Telegram Alert Error] HTTP {resp.status_code}")
+            log_msg("Telegram", f"HTTP {resp.status_code}")
             return False
         return True
     except Exception as e:
-        print(f"[Telegram Alert Error] {type(e).__name__}")
+        log_msg("Telegram", f"Error ({type(e).__name__})")
         return False
 
 
 def rma_series(series: pd.Series, length: int) -> pd.Series:
     return series.ewm(alpha=1.0 / length, adjust=False, min_periods=1).mean()
-
 
 # ==================== 4. Technical Analysis Engine (Ported from Pine v3.2) ====================
 def build_ohlc_from_ticks(df_ticks: pd.DataFrame, tf_key: str) -> pd.DataFrame:
@@ -384,13 +441,47 @@ def latest_confirmed_trend(df_ctx: pd.DataFrame, now_ts: int) -> int:
     return int(df_ctx.iloc[-1]["mtf_trend"])
 
 
+
+
 def evaluate_signals_and_plan(df: pd.DataFrame, now_ts: int, live_sell: float, live_buy: float, data_status: str, tf_key: str, live_mtf: dict):
     if df.empty:
         return [], [], {"tf": tf_key, "label": TF_CONFIG[tf_key]["label"], "bars": 0, "data_status": "NO DATA"}, None
 
-    df = df.tail(LOOKBACK_BARS).copy()
+    df = df.tail(LOOKBACK_BARS)
+    n = len(df)
     candles = []
     markers = []
+
+    open_ts_arr = df["open_ts"].to_numpy(dtype=np.int64)
+    close_ts_arr = df["close_ts"].to_numpy(dtype=np.int64)
+    o_arr = df["open"].to_numpy(dtype=float)
+    h_arr = df["high"].to_numpy(dtype=float)
+    l_arr = df["low"].to_numpy(dtype=float)
+    c_arr = df["close"].to_numpy(dtype=float)
+    e21_arr = df["ema21"].to_numpy(dtype=float)
+    e50_arr = df["ema50"].to_numpy(dtype=float)
+    e200_arr = df["ema200"].to_numpy(dtype=float)
+    vwap_arr = df["vwap"].to_numpy(dtype=float)
+    rsi_arr = df["rsi"].to_numpy(dtype=float)
+    macd_arr = df["macd_hist"].to_numpy(dtype=float)
+    adx_arr = df["adx"].to_numpy(dtype=float)
+    pdi_arr = df["plus_di"].to_numpy(dtype=float)
+    mdi_arr = df["minus_di"].to_numpy(dtype=float)
+    atr_arr = df["atr"].to_numpy(dtype=float)
+    atr_avg_arr = df["atr_avg"].to_numpy(dtype=float)
+    local_arr = df["local_trend"].to_numpy(dtype=np.int64)
+    h1_arr = df["h1_trend"].to_numpy(dtype=np.int64)
+    h4_arr = df["h4_trend"].to_numpy(dtype=np.int64)
+    d1_arr = df["d1_trend"].to_numpy(dtype=np.int64)
+    stop_low_arr = df["stop_low"].to_numpy(dtype=float)
+    stop_high_arr = df["stop_high"].to_numpy(dtype=float)
+    pdh_arr = df["pdh"].to_numpy(dtype=float)
+    pdl_arr = df["pdl"].to_numpy(dtype=float)
+    rh_arr = df["range_high"].to_numpy(dtype=float)
+    rl_arr = df["range_low"].to_numpy(dtype=float)
+    f382_arr = df["fib382"].to_numpy(dtype=float)
+    f500_arr = df["fib500"].to_numpy(dtype=float)
+    f618_arr = df["fib618"].to_numpy(dtype=float)
 
     last_signal_bar = None
     prev_long_setup = False
@@ -398,33 +489,33 @@ def evaluate_signals_and_plan(df: pd.DataFrame, now_ts: int, live_sell: float, l
     latest_closed_event = None
     last_eval = None
 
-    for i, (idx, row) in enumerate(df.iterrows()):
-        open_ts = int(row["open_ts"])
-        close_ts = int(row["close_ts"])
+    for i in range(n):
+        open_ts = int(open_ts_arr[i])
+        close_ts = int(close_ts_arr[i])
         is_confirmed = close_ts <= now_ts
 
-        c = float(row["close"])
-        o = float(row["open"])
-        h = float(row["high"])
-        l = float(row["low"])
-        e21 = float(row["ema21"])
-        e50 = float(row["ema50"])
-        e200 = float(row["ema200"])
-        vwap = float(row["vwap"])
-        rsi = float(row["rsi"])
-        macd_h = float(row["macd_hist"])
-        adx = float(row["adx"])
-        pdi = float(row["plus_di"])
-        mdi = float(row["minus_di"])
-        atr = float(row["atr"])
-        atr_avg = float(row["atr_avg"])
-        local_t = int(row["local_trend"])
-        h1_t = int(row["h1_trend"])
-        h4_t = int(row["h4_trend"])
-        d1_t = int(row["d1_trend"])
+        c = float(c_arr[i])
+        o = float(o_arr[i])
+        h = float(h_arr[i])
+        l = float(l_arr[i])
+        e21 = float(e21_arr[i])
+        e50 = float(e50_arr[i])
+        e200 = float(e200_arr[i])
+        vwap = float(vwap_arr[i])
+        rsi = float(rsi_arr[i])
+        macd_h = float(macd_arr[i])
+        adx = float(adx_arr[i])
+        pdi = float(pdi_arr[i])
+        mdi = float(mdi_arr[i])
+        atr = float(atr_arr[i])
+        atr_avg = float(atr_avg_arr[i])
+        local_t = int(local_arr[i])
+        h1_t = int(h1_arr[i])
+        h4_t = int(h4_arr[i])
+        d1_t = int(d1_arr[i])
 
         # แท่งล่าสุดใช้ค่า MTF ปิดแล้วชุดเดียวกันทุก TF เพื่อให้ Dashboard สดสอดคล้องกัน
-        if i == len(df) - 1:
+        if i == n - 1:
             h1_t = live_mtf["h1"]
             h4_t = live_mtf["h4"]
             d1_t = live_mtf["d1"]
@@ -514,8 +605,8 @@ def evaluate_signals_and_plan(df: pd.DataFrame, now_ts: int, live_sell: float, l
 
         plan_dir = 1 if long_score > short_score else (-1 if short_score > long_score else mtf_bias)
         plan_entry = c
-        long_sl = min(float(row["stop_low"]) - atr * STRUCTURE_BUFFER_ATR, plan_entry - atr * STOP_ATR_MULT)
-        short_sl = max(float(row["stop_high"]) + atr * STRUCTURE_BUFFER_ATR, plan_entry + atr * STOP_ATR_MULT)
+        long_sl = min(float(stop_low_arr[i]) - atr * STRUCTURE_BUFFER_ATR, plan_entry - atr * STOP_ATR_MULT)
+        short_sl = max(float(stop_high_arr[i]) + atr * STRUCTURE_BUFFER_ATR, plan_entry + atr * STOP_ATR_MULT)
         plan_sl = long_sl if plan_dir == 1 else (short_sl if plan_dir == -1 else None)
         plan_risk = abs(plan_entry - plan_sl) if plan_sl is not None else None
         plan_tp1 = (plan_entry + plan_dir * plan_risk * TP1_RR) if (plan_dir != 0 and plan_risk is not None) else None
@@ -548,8 +639,8 @@ def evaluate_signals_and_plan(df: pd.DataFrame, now_ts: int, live_sell: float, l
                 "rsi": safe_float(rsi, 1),
             }
 
-        pdh = None if pd.isna(row["pdh"]) else f_round(row["pdh"])
-        pdl = None if pd.isna(row["pdl"]) else f_round(row["pdl"])
+        pdh = None if not math.isfinite(pdh_arr[i]) else f_round(pdh_arr[i])
+        pdl = None if not math.isfinite(pdl_arr[i]) else f_round(pdl_arr[i])
 
         candles.append({
             "time": open_ts,
@@ -563,11 +654,11 @@ def evaluate_signals_and_plan(df: pd.DataFrame, now_ts: int, live_sell: float, l
             "vwap": f_round(vwap),
             "pdh": pdh,
             "pdl": pdl,
-            "range_high": f_round(row["range_high"]),
-            "range_low": f_round(row["range_low"]),
-            "fib382": f_round(row["fib382"]),
-            "fib500": f_round(row["fib500"]),
-            "fib618": f_round(row["fib618"]),
+            "range_high": f_round(rh_arr[i]),
+            "range_low": f_round(rl_arr[i]),
+            "fib382": f_round(f382_arr[i]),
+            "fib500": f_round(f500_arr[i]),
+            "fib618": f_round(f618_arr[i]),
             "rsi": safe_float(rsi, 2),
             "macd_hist": safe_float(macd_h, 2),
             "adx": safe_float(adx, 2),
@@ -582,9 +673,9 @@ def evaluate_signals_and_plan(df: pd.DataFrame, now_ts: int, live_sell: float, l
             "signal_event": signal_tag,
         })
 
-        if i == len(df) - 1:
-            if len(df) >= 2:
-                prev_close = float(df.iloc[-2]["close"])
+        if i == n - 1:
+            if n >= 2:
+                prev_close = float(c_arr[n - 2])
                 change_baht = c - prev_close
                 change_pct = (change_baht / prev_close * 100.0) if prev_close != 0 else 0.0
             else:
@@ -651,16 +742,16 @@ def evaluate_signals_and_plan(df: pd.DataFrame, now_ts: int, live_sell: float, l
                 "tf": tf_key,
                 "label": TF_CONFIG[tf_key]["label"],
                 "vwap_anchor": TF_CONFIG[tf_key]["vwap_anchor"],
-                "bars": len(df),
-                "ema200_ready": len(df) >= EMA_MACRO_LEN,
-                "range_bars": min(len(df), RANGE_LOOKBACK),
+                "bars": n,
+                "ema200_ready": n >= EMA_MACRO_LEN,
+                "range_bars": min(n, RANGE_LOOKBACK),
                 "sell_price": fmt_price(live_sell if live_sell > 0 else c),
                 "buyback_price": fmt_price(live_buy),
                 "spread": fmt_price(spread),
                 "change_baht": fmt_signed_price(change_baht),
                 "change_pct": fmt_pct(change_pct),
                 "change_sign": 1 if (change_baht is not None and change_baht >= 0) else (-1 if change_baht is not None else 0),
-                "source_time": idx.strftime("%d/%m %H:%M"),
+                "source_time": df.index[-1].strftime("%d/%m %H:%M"),
                 "data_status": data_status,
                 "bar_oh": f"{fmt_price(o)} / {fmt_price(h)}",
                 "bar_lc": f"{fmt_price(l)} / {fmt_price(c)}",
@@ -687,10 +778,10 @@ def evaluate_signals_and_plan(df: pd.DataFrame, now_ts: int, live_sell: float, l
                 "volatility": vol_text,
                 "prev_d_high": fmt_price(pdh),
                 "prev_d_low": fmt_price(pdl),
-                "range_high": fmt_price(row["range_high"]),
-                "range_low": fmt_price(row["range_low"]),
-                "fib_382_50": f"{fmt_price(row['fib382'])} / {fmt_price(row['fib500'])}",
-                "fib_618": fmt_price(row["fib618"]),
+                "range_high": fmt_price(rh_arr[i]),
+                "range_low": fmt_price(rl_arr[i]),
+                "fib_382_50": f"{fmt_price(f382_arr[i])} / {fmt_price(f500_arr[i])}",
+                "fib_618": fmt_price(f618_arr[i]),
                 "long_score": long_score,
                 "short_score": short_score,
                 "setup": setup_text,
@@ -717,13 +808,16 @@ def evaluate_signals_and_plan(df: pd.DataFrame, now_ts: int, live_sell: float, l
     return candles, markers, last_eval, latest_closed_event
 
 
-def rebuild_all_timeframes(now_ts: int, live_sell: float, live_buy: float, data_status: str):
-    global ohlc_candles, chart_markers, dashboard_data, latest_price_data
+def rebuild_all_timeframes(now_ts: int, live_sell: float, live_buy: float, data_status: str, force: bool = False):
+    global ohlc_candles, chart_markers, dashboard_data, latest_price_data, analysis_rev, last_rebuild_sig
 
     with state_lock:
+        if not raw_ticks:
+            return None
+        sig = (ticks_version, round(live_sell, 2), round(live_buy, 2), data_status, now_ts // 3600)
+        if (not force) and sig == last_rebuild_sig:
+            return None
         ticks_copy = list(raw_ticks)
-    if not ticks_copy:
-        return None
 
     df_ticks = pd.DataFrame(ticks_copy)
     df_ticks["dt"] = pd.to_datetime(df_ticks["time"], unit="s", utc=True).dt.tz_convert(TH_TZ)
@@ -759,6 +853,8 @@ def rebuild_all_timeframes(now_ts: int, live_sell: float, live_buy: float, data_
         ohlc_candles = new_candles
         chart_markers = new_markers
         dashboard_data = new_dash
+        last_rebuild_sig = sig
+        analysis_rev += 1
         latest_price_data["signal"] = d1h.get("raw_signal", "WAIT")
         latest_price_data["score"] = (
             f"1H: {fmt_trend(live_mtf['h1'])} | 4H: {fmt_trend(live_mtf['h4'])} | 1D: {fmt_trend(live_mtf['d1'])} "
@@ -775,15 +871,30 @@ def rebuild_all_timeframes(now_ts: int, live_sell: float, live_buy: float, data_
 def save_ticks_local():
     with state_lock:
         ticks_copy = list(raw_ticks)
-    tmp_file = TICKS_FILE + ".tmp"
-    with open(tmp_file, "w", encoding="utf-8") as f:
-        json.dump(ticks_copy, f, separators=(",", ":"))
-    os.replace(tmp_file, TICKS_FILE)
-    backup_state["last_local_save"] = datetime.now(TH_TZ).strftime("%d/%m %H:%M:%S")
+    abs_path = os.path.abspath(TICKS_FILE)
+    tmp_file = f"{abs_path}.tmp.{os.getpid()}.{threading.get_ident()}"
+    try:
+        with open(tmp_file, "w", encoding="utf-8") as f:
+            json.dump(ticks_copy, f, separators=(",", ":"))
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except OSError:
+                pass
+        os.replace(tmp_file, abs_path)
+        with state_lock:
+            backup_state["last_local_save"] = datetime.now(TH_TZ).strftime("%d/%m %H:%M:%S")
+    finally:
+        if os.path.exists(tmp_file):
+            try:
+                os.remove(tmp_file)
+            except OSError:
+                pass
 
 
 def safe_remote_backup(force=False, interval_minutes=BACKUP_INTERVAL_MIN):
-    if not backup_lock.acquire(blocking=False):
+    acquired = backup_lock.acquire(blocking=force, timeout=20 if force else -1)
+    if not acquired:
         return False
     try:
         if not os.path.exists(TICKS_FILE) or os.path.getsize(TICKS_FILE) == 0:
@@ -795,15 +906,17 @@ def safe_remote_backup(force=False, interval_minutes=BACKUP_INTERVAL_MIN):
                 return False
 
         ok = bool(backup_file(TICKS_FILE, force=True)) if force else bool(backup_file(TICKS_FILE, interval_minutes=interval_minutes))
-        if ok:
-            backup_state["last_remote_backup"] = datetime.now(TH_TZ).strftime("%d/%m %H:%M:%S")
-            backup_state["last_remote_ok"] = True
-        elif force:
-            backup_state["last_remote_ok"] = False
+        with state_lock:
+            if ok:
+                backup_state["last_remote_backup"] = datetime.now(TH_TZ).strftime("%d/%m %H:%M:%S")
+                backup_state["last_remote_ok"] = True
+            elif force:
+                backup_state["last_remote_ok"] = False
         return ok
     except Exception as e:
-        print(f"[Backup Error] {type(e).__name__}")
-        backup_state["last_remote_ok"] = False
+        log_msg("Backup", f"Error ({type(e).__name__})")
+        with state_lock:
+            backup_state["last_remote_ok"] = False
         return False
     finally:
         backup_lock.release()
@@ -826,8 +939,18 @@ def validate_ticks_list(data):
     return [{"time": k, "price": cleaned[k]} for k in sorted(cleaned.keys())]
 
 
+def is_valid_ticks_bytes(raw_bytes: bytes) -> bool:
+    """ป้องกัน backup_manager เขียนทับไฟล์โลคัลหากไฟล์จาก GitHub เสียหรือว่าง"""
+    try:
+        data = json.loads(raw_bytes.decode("utf-8"))
+        valid = validate_ticks_list(data)
+        return len(valid) > 0
+    except Exception:
+        return False
+
+
 def load_ticks_from_disk():
-    global raw_ticks
+    global raw_ticks, ticks_version
     if not os.path.exists(TICKS_FILE) or os.path.getsize(TICKS_FILE) == 0:
         return False
     try:
@@ -837,20 +960,22 @@ def load_ticks_from_disk():
         if valid:
             with state_lock:
                 raw_ticks = valid[-MAX_TICKS:]
+                ticks_version += 1
             return True
     except Exception as e:
-        print(f"[Storage] Corrupt/unreadable {TICKS_FILE}: {type(e).__name__}")
+        log_msg("Storage", f"Corrupt/unreadable {TICKS_FILE} ({type(e).__name__})")
     return False
 
 
 def init_storage():
     global last_alerted_bar_ts
     if not load_ticks_from_disk():
-        backup_state["restore_attempted"] = True
+        with state_lock:
+            backup_state["restore_attempted"] = True
         try:
-            restore_file(TICKS_FILE)
+            restore_file(TICKS_FILE, validator=is_valid_ticks_bytes)
         except Exception as e:
-            print(f"[Storage Restore Error] {type(e).__name__}")
+            log_msg("Storage", f"Restore error ({type(e).__name__})")
         load_ticks_from_disk()
 
     with state_lock:
@@ -860,34 +985,45 @@ def init_storage():
 
     if tick_count > 0:
         now_ts = int(datetime.now(TH_TZ).timestamp())
-        h1_ev = rebuild_all_timeframes(now_ts, last_price, 0.0, "RESTORED")
+        h1_ev = rebuild_all_timeframes(now_ts, last_price, 0.0, "RESTORED", force=True)
         if h1_ev is not None:
             last_alerted_bar_ts = h1_ev["bar_open_ts"]
-        print(f"[Storage] Loaded {tick_count} ticks from {TICKS_FILE}")
+        log_msg("Storage", f"Loaded {tick_count:,} ticks from {TICKS_FILE}")
 
 
-def flush_backup_on_shutdown(signum=None, frame=None):
+def flush_backup_on_shutdown():
     global shutdown_backed_up
-    if shutdown_backed_up:
+    if not is_bg_owner or shutdown_backed_up:
         return
     shutdown_backed_up = True
+    shutdown_event.set()
     try:
         with state_lock:
             has_ticks = len(raw_ticks) > 0
         if has_ticks:
-            print("[Shutdown] Saving ticks & forcing remote backup before Render reset...")
+            log_msg("Shutdown", "Saving ticks & forcing remote backup...")
             save_ticks_local()
             safe_remote_backup(force=True)
+        flush_config_backup()
     except Exception as e:
-        print(f"[Shutdown Backup Error] {type(e).__name__}")
+        log_msg("Shutdown", f"Backup error ({type(e).__name__})")
 
 
-def register_shutdown_hooks():
-    atexit.register(flush_backup_on_shutdown)
+def _acquire_worker_lock() -> bool:
+    """กัน worker ซ้อนกรณีมีการรัน Gunicorn มากกว่า 1 process โดยไม่ได้ตั้งใจ"""
+    global _worker_lock_fp
+    if fcntl is None:
+        return True
     try:
-        signal.signal(signal.SIGTERM, lambda s, f: (flush_backup_on_shutdown(s, f), os._exit(0)))
-    except Exception:
-        pass
+        fp = open(WORKER_LOCK_FILE, "w", encoding="utf-8")
+        fcntl.flock(fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fp.write(str(os.getpid()))
+        fp.flush()
+        _worker_lock_fp = fp
+        return True
+    except (BlockingIOError, OSError):
+        log_msg("Worker", "Another process already owns the background worker lock")
+        return False
 
 
 def get_backup_summary():
@@ -898,6 +1034,9 @@ def get_backup_summary():
         bars_1h = len(ohlc_candles["1h"])
         bars_4h = len(ohlc_candles["4h"])
         bars_1d = len(ohlc_candles["1d"])
+        last_local = backup_state["last_local_save"]
+        last_remote = backup_state["last_remote_backup"]
+        last_ok = backup_state["last_remote_ok"]
 
     days_covered = round((last_ts - first_ts) / 86400.0, 1) if (first_ts and last_ts and last_ts >= first_ts) else 0.0
     file_kb = round(os.path.getsize(TICKS_FILE) / 1024.0, 1) if os.path.exists(TICKS_FILE) else 0.0
@@ -906,9 +1045,9 @@ def get_backup_summary():
         "days_covered": days_covered,
         "file_kb": file_kb,
         "bars": {"1h": bars_1h, "4h": bars_4h, "1d": bars_1d},
-        "last_local_save": backup_state["last_local_save"],
-        "last_remote_backup": backup_state["last_remote_backup"],
-        "last_remote_ok": backup_state["last_remote_ok"],
+        "last_local_save": last_local,
+        "last_remote_backup": last_remote,
+        "last_remote_ok": last_ok,
         "backup_interval_min": BACKUP_INTERVAL_MIN,
         "retention_days": TICK_RETENTION_DAYS,
     }
@@ -916,14 +1055,18 @@ def get_backup_summary():
 
 # ==================== 6. Background Fetch Worker ====================
 def fetch_hsh_api():
-    global raw_ticks, last_alerted_bar_ts
-    last_local_save = 0
-    last_rebuild_ts = 0
+    global raw_ticks, ticks_version, last_alerted_bar_ts
+    last_local_save = 0.0
+    last_rebuild_ts = 0.0
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
 
-    while True:
+    while not shutdown_event.is_set():
+        sleep_sec = float(FETCH_INTERVAL)
         try:
-            res = requests.get(HSH_API_URL, headers=headers, timeout=6)
+            res = _http.get(HSH_API_URL, headers=headers, timeout=6)
+            with state_lock:
+                health_state["last_http_status"] = res.status_code
+
             if res.status_code == 200:
                 data = res.json()
                 item = data[0] if isinstance(data, list) and len(data) > 0 else (data if isinstance(data, dict) else {})
@@ -936,12 +1079,17 @@ def fetch_hsh_api():
 
                 now = datetime.now(TH_TZ)
                 now_ts = int(now.timestamp())
-                is_weekend = now.weekday() in (5, 6)
-                data_status = "WEEKEND (HOLD)" if is_weekend else "LIVE / UPDATING"
+                closed_mkt = is_market_closed(now)
+                data_status = "HOLIDAY/WEEKEND" if closed_mkt else "LIVE / UPDATING"
 
                 if sell_price > 0:
-                    # ส่งราคาไปให้ gold_monitor.py ในลูปเดียวกันเสมอ (ไม่กระทบการทำงานเดิม)
-                    update_gold_price(sell_price, buy_price)
+                    with state_lock:
+                        health_state["last_fetch_ok_ts"] = time.time()
+                        health_state["consecutive_errors"] = 0
+                        health_state["last_error"] = ""
+
+                    # ส่งราคาไปให้ gold_monitor.py ในลูปเดียวกันเสมอ
+                    update_gold_price(sell_price, buy_price, is_weekend=closed_mkt)
 
                     spread = max(0.0, sell_price - buy_price) if buy_price > 0 else 0.0
                     with state_lock:
@@ -953,7 +1101,7 @@ def fetch_hsh_api():
 
                     appended = False
                     with state_lock:
-                        if (not is_weekend) or len(raw_ticks) == 0:
+                        if (not closed_mkt) or len(raw_ticks) == 0:
                             should_append = (
                                 len(raw_ticks) == 0
                                 or sell_price != raw_ticks[-1]["price"]
@@ -966,6 +1114,7 @@ def fetch_hsh_api():
                                     raw_ticks = [t for t in raw_ticks if t["time"] >= cutoff]
                                 if len(raw_ticks) > MAX_TICKS:
                                     raw_ticks = raw_ticks[-MAX_TICKS:]
+                                ticks_version += 1
                                 appended = True
                         tick_count = len(raw_ticks)
 
@@ -995,33 +1144,74 @@ def fetch_hsh_api():
                             kwargs={"force": False, "interval_minutes": BACKUP_INTERVAL_MIN},
                             daemon=True,
                         ).start()
-
+            elif res.status_code == 429:
+                retry_after = res.headers.get("Retry-After", "15")
+                try:
+                    sleep_sec = max(float(FETCH_INTERVAL), min(60.0, float(retry_after)))
+                except ValueError:
+                    sleep_sec = 15.0
+                with state_lock:
+                    health_state["fetch_errors"] += 1
+                    health_state["consecutive_errors"] += 1
+                    health_state["last_error"] = "HTTP 429"
+                log_msg("HSH", f"Rate limited (HTTP 429), backoff {sleep_sec:.0f}s")
+            else:
+                with state_lock:
+                    health_state["fetch_errors"] += 1
+                    health_state["consecutive_errors"] += 1
+                    health_state["last_error"] = f"HTTP {res.status_code}"
+                    consec = health_state["consecutive_errors"]
+                sleep_sec = min(30.0, max(float(FETCH_INTERVAL), 5.0 * consec))
         except Exception as e:
-            print(f"[HSH Fetch Error] {type(e).__name__}")
+            with state_lock:
+                health_state["fetch_errors"] += 1
+                health_state["consecutive_errors"] += 1
+                health_state["last_error"] = type(e).__name__
+                consec = health_state["consecutive_errors"]
+            sleep_sec = min(30.0, max(float(FETCH_INTERVAL), 3.0 * consec))
+            log_msg("HSH", f"Fetch error ({type(e).__name__})")
 
-        time.sleep(max(2, FETCH_INTERVAL))
+        shutdown_event.wait(sleep_sec)
 
 
 def boot_services():
-    global worker_started
+    global worker_started, is_bg_owner
     if worker_started:
         return
     worker_started = True
     init_storage()
-    register_shutdown_hooks()
     start_monitor_worker(auto_fetch=False)
-    threading.Thread(target=fetch_hsh_api, daemon=True).start()
+
+    if _acquire_worker_lock():
+        is_bg_owner = True
+        atexit.register(flush_backup_on_shutdown)
+        threading.Thread(target=fetch_hsh_api, daemon=True, name="hsh-fetcher").start()
+        log_msg("Boot", f"Services started (v{APP_VERSION}, auth={'ON' if BACKUP_ADMIN_KEY else 'OFF'})")
+    else:
+        is_bg_owner = False
+        log_msg("Boot", "Running in read-only web worker mode (lock held by another process)")
 
 
-boot_services()
+if os.environ.get("SKIP_AUTO_BOOT") != "1":
+    boot_services()
 
 
-# ==================== 7. Inline Web UI (Chart + Indicators + Dashboard v3.2) ====================
+# ==================== 7. Inline Web UI (Chart UI Preserved + PWA Ready) ====================
+
 INDEX_HTML = """<!DOCTYPE html>
 <html lang="th">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+  <meta name="theme-color" content="#0f172a">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="TH Gold 96.5">
+  <meta name="msapplication-TileColor" content="#0f172a">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/icons/icon-192.png" type="image/png">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
   <title>Thai Gold 96.5% Analyst v3.2 (HSH Direct)</title>
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
   <style>
@@ -1077,6 +1267,14 @@ INDEX_HTML = """<!DOCTYPE html>
     .backup-bar b { color: #e2e8f0; }
     .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: #16a34a; color: #fff; padding: 9px 18px; border-radius: 20px; font-size: 13px; opacity: 0; transition: opacity 0.25s; pointer-events: none; z-index: 99; }
     .toast.show { opacity: 1; }
+    .nav-btn.install-ready { background: rgba(56, 189, 248, 0.16); color: #38bdf8; border-color: #0284c7; }
+    .pwa-modal { display: none; position: fixed; inset: 0; background: rgba(2,6,23,0.78); z-index: 150; align-items: center; justify-content: center; padding: 16px; }
+    .pwa-modal.open { display: flex; }
+    .pwa-modal-card { background: #1e293b; border: 1px solid #475569; border-radius: 14px; max-width: 400px; width: 100%; padding: 18px; color: #e2e8f0; }
+    .pwa-modal-card h3 { font-size: 16px; color: #facc15; margin-bottom: 10px; }
+    .pwa-modal-card p, .pwa-modal-card li { font-size: 13px; line-height: 1.55; color: #cbd5e1; margin-bottom: 6px; }
+    .pwa-modal-card ol { padding-left: 18px; margin-bottom: 12px; }
+    .pwa-modal-card button { width: 100%; padding: 10px; border-radius: 8px; border: none; background: #0284c7; color: #fff; font-weight: 700; cursor: pointer; }
   </style>
 </head>
 <body>
@@ -1093,6 +1291,7 @@ INDEX_HTML = """<!DOCTYPE html>
         <a class="nav-btn mon" href="/monitor">🔔 Monitor</a>
         <button class="nav-btn" onclick="triggerBackup()">💾 Backup</button>
         <a class="nav-btn" href="/api/backup">⬇ JSON</a>
+        <button class="nav-btn" id="installBtn" onclick="installPWA()">📲 ติดตั้ง</button>
       </div>
     </div>
 
@@ -1157,6 +1356,13 @@ INDEX_HTML = """<!DOCTYPE html>
       <div>Local Save: <b id="bkLocal">-</b> · Remote Backup: <b id="bkRemote">-</b></div>
     </div>
   </div>
+  <div class="pwa-modal" id="installModal" onclick="if(event.target===this)this.classList.remove('open')">
+    <div class="pwa-modal-card">
+      <h3>📲 วิธีติดตั้ง TH Gold 96.5</h3>
+      <div id="installSteps"></div>
+      <button type="button" onclick="document.getElementById('installModal').classList.remove('open')">ปิด</button>
+    </div>
+  </div>
   <div class="toast" id="toast">OK</div>
 
   <script>
@@ -1167,9 +1373,15 @@ INDEX_HTML = """<!DOCTYPE html>
       timeZone: 'Asia/Bangkok', day: '2-digit', month: '2-digit', year: '2-digit'
     });
 
-    let currentTF = '1h';
+    const _initTfParam = (new URLSearchParams(window.location.search).get('tf') || '').toLowerCase();
+    let currentTF = ['1h', '4h', '1d'].includes(_initTfParam) ? _initTfParam : '1h';
     let lastCandles = [];
     let lastMarkers = [];
+    let legendByTime = new Map();
+    let lastAnalysisRev = null;
+    if (currentTF !== '1h') {
+      document.querySelectorAll('.tf-btn').forEach(b => b.classList.toggle('active', b.dataset.tf === currentTF));
+    }
     const layers = { ema: true, vwap: true, day: true, rng: true, fib: true, plan: true, sig: true };
 
     const container = document.getElementById('chart');
@@ -1242,6 +1454,7 @@ INDEX_HTML = """<!DOCTYPE html>
       sPlanTP1.setData(layers.plan ? toSeriesData(lastCandles, 'plan_tp1') : []);
       sPlanTP2.setData(layers.plan ? toSeriesData(lastCandles, 'plan_tp2') : []);
       candleSeries.setMarkers(layers.sig ? lastMarkers : []);
+      legendByTime = new Map(lastCandles.map(r => [r.time, r]));
       if (lastCandles.length) updateLegend(lastCandles[lastCandles.length - 1]);
     }
 
@@ -1258,12 +1471,14 @@ INDEX_HTML = """<!DOCTYPE html>
         if (lastCandles.length) updateLegend(lastCandles[lastCandles.length - 1]);
         return;
       }
-      const match = lastCandles.find(x => x.time === param.time);
+      const match = legendByTime.get(param.time);
       if (match) updateLegend(match);
     });
 
     new ResizeObserver(() => {
-      chart.applyOptions({ width: container.clientWidth, height: container.clientHeight });
+      if (container.clientWidth > 0 && container.clientHeight > 0) {
+        chart.applyOptions({ width: container.clientWidth, height: container.clientHeight });
+      }
     }).observe(container);
 
     function trendClass(t) { return t === 'BULL' ? 'c-good' : (t === 'BEAR' ? 'c-bad' : 'c-warn'); }
@@ -1342,10 +1557,19 @@ INDEX_HTML = """<!DOCTYPE html>
     }
 
     let firstLoad = true;
-    function fetchAnalysis() {
-      fetch('/api/analysis?tf=' + encodeURIComponent(currentTF))
+    function fetchAnalysis(forceFull = false) {
+      let url = '/api/analysis?tf=' + encodeURIComponent(currentTF);
+      if (!forceFull && lastAnalysisRev !== null) {
+        url += '&rev=' + encodeURIComponent(lastAnalysisRev);
+      }
+      fetch(url)
         .then(res => res.json())
         .then(data => {
+          if (data.unchanged) {
+            if (data.backup) renderBackup(data.backup);
+            return;
+          }
+          if (data.rev !== undefined) lastAnalysisRev = data.rev;
           lastCandles = data.candles || [];
           lastMarkers = data.markers || [];
           applySeries();
@@ -1362,8 +1586,9 @@ INDEX_HTML = """<!DOCTYPE html>
     function setTF(tf) {
       currentTF = tf;
       firstLoad = true;
+      lastAnalysisRev = null;
       document.querySelectorAll('.tf-btn').forEach(b => b.classList.toggle('active', b.dataset.tf === tf));
-      fetchAnalysis();
+      fetchAnalysis(true);
     }
 
     function toggleLayer(el) {
@@ -1380,27 +1605,135 @@ INDEX_HTML = """<!DOCTYPE html>
       setTimeout(() => t.classList.remove('show'), 2600);
     }
 
-    function triggerBackup() {
+    const ADMIN_KEY_STORAGE = 'goldnow_admin_key';
+
+    async function triggerBackup(retryAfterPrompt = false) {
+      const headers = {};
+      const savedKey = (localStorage.getItem(ADMIN_KEY_STORAGE) || '').trim();
+      if (savedKey) headers['X-Backup-Key'] = savedKey;
       showToast('กำลังสำรองข้อมูล...');
-      fetch('/api/backup-now', { method: 'POST' })
-        .then(res => res.json())
-        .then(d => {
-          if (d.success) showToast('Backup สำเร็จ (' + d.ticks_count + ' ticks)');
-          else showToast('Backup ไม่สำเร็จ เช็ก Log / GITHUB_TOKEN', true);
-          fetchAnalysis();
-        })
-        .catch(() => showToast('เชื่อมต่อเซิร์ฟเวอร์ไม่ได้', true));
+      try {
+        const res = await fetch('/api/backup-now', { method: 'POST', headers });
+        const d = await res.json().catch(() => ({}));
+        if (res.status === 401 && !retryAfterPrompt) {
+          const entered = window.prompt('กรุณากรอก BACKUP_ADMIN_KEY ของ Render (เก็บไว้เฉพาะเครื่องนี้):');
+          if (entered && entered.trim()) {
+            localStorage.setItem(ADMIN_KEY_STORAGE, entered.trim());
+            return triggerBackup(true);
+          }
+          showToast('ยกเลิก: ต้องใช้ BACKUP_ADMIN_KEY', true);
+          return;
+        }
+        if (res.ok && d.success) showToast('Backup สำเร็จ (' + d.ticks_count + ' ticks)');
+        else showToast(d.error || 'Backup ไม่สำเร็จ เช็ก Log / GITHUB_TOKEN', true);
+        fetchAnalysis(true);
+      } catch (e) {
+        showToast('เชื่อมต่อเซิร์ฟเวอร์ไม่ได้', true);
+      }
     }
 
-    fetchAnalysis();
-    setInterval(fetchAnalysis, 15000);
+    // ---- PWA Service Worker & Install Prompt (Windows / Android) ----
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
+    }
+    let deferredPrompt = null;
+    const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+    const installBtn = document.getElementById('installBtn');
+    if (isStandalone && installBtn) installBtn.style.display = 'none';
+
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      deferredPrompt = e;
+      if (installBtn && !isStandalone) {
+        installBtn.classList.add('install-ready');
+        installBtn.innerText = '📲 ติดตั้งแอป';
+      }
+    });
+    window.addEventListener('appinstalled', () => {
+      deferredPrompt = null;
+      if (installBtn) installBtn.style.display = 'none';
+      showToast('ติดตั้งแอปสำเร็จแล้ว!');
+    });
+
+    function buildInstallInstructions() {
+      const ua = navigator.userAgent || '';
+      if (/android/i.test(ua)) {
+        return '<p><b>สำหรับ Android (Chrome / Samsung Internet):</b></p><ol><li>แตะเมนู <b>⋮</b> (หรือ ≡) มุมบน/ล่างขวา</li><li>เลือก <b>ติดตั้งแอป</b> หรือ <b>เพิ่มลงในหน้าจอหลัก</b></li><li>กดยืนยัน — ไอคอน TH Gold 96.5 จะขึ้นบนหน้าหลัก</li></ol>';
+      }
+      if (/iphone|ipad|ipod/i.test(ua)) {
+        return '<p><b>สำหรับ iPhone / iPad (Safari):</b></p><ol><li>แตะปุ่ม <b>แชร์ (Share)</b></li><li>เลือก <b>เพิ่มไปยังหน้าจอโฮม (Add to Home Screen)</b></li><li>กด <b>เพิ่ม</b></li></ol>';
+      }
+      return '<p><b>สำหรับ Windows (Edge / Chrome):</b></p><ol><li>กดไอคอน <b>ติดตั้งแอป (Install)</b> ด้านขวาของช่อง URL หรือเปิดเมนู <b>⋯ / ⋮</b></li><li>Edge: <b>Apps → Install this site as an app</b><br>Chrome: <b>Cast, save, and share → Install page as app</b></li><li>กด <b>Install</b> แล้วปักหมุดไว้บน Taskbar / Start Menu ได้เลย</li></ol>';
+    }
+
+    async function installPWA() {
+      if (deferredPrompt) {
+        deferredPrompt.prompt();
+        const choice = await deferredPrompt.userChoice;
+        if (choice && choice.outcome === 'accepted') deferredPrompt = null;
+        return;
+      }
+      document.getElementById('installSteps').innerHTML = buildInstallInstructions();
+      document.getElementById('installModal').classList.add('open');
+    }
+
+    fetchAnalysis(true);
+    setInterval(() => fetchAnalysis(false), 15000);
   </script>
 </body>
 </html>
 """
 
 
-# ==================== 8. Flask Routes ====================
+# ==================== 8. Security Headers & PWA Routes ====================
+@app.after_request
+def add_security_headers(resp):
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    resp.headers.setdefault("Permissions-Policy", "microphone=(), camera=(), geolocation=()")
+    if request.path.startswith("/api/") or request.path.startswith("/monitor/api/"):
+        resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.route("/manifest.json")
+def root_manifest():
+    return jsonify(build_root_manifest())
+
+
+@app.route("/sw.js")
+def root_service_worker():
+    resp = Response(build_sw_js("thgold-pwa-v2"), mimetype="application/javascript")
+    resp.headers["Service-Worker-Allowed"] = "/"
+    resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+    return resp
+
+
+@app.route("/offline")
+def offline_page():
+    return Response(OFFLINE_HTML, mimetype="text/html")
+
+
+@app.route("/icons/<icon_name>")
+def serve_icon(icon_name):
+    data = get_icon_png(icon_name)
+    if not data:
+        return jsonify({"error": "Icon not found"}), 404
+    resp = Response(data, mimetype="image/png")
+    resp.headers["Cache-Control"] = "public, max-age=604800"
+    return resp
+
+
+@app.route("/favicon.ico")
+def favicon():
+    data = get_icon_png("favicon.png")
+    resp = Response(data, mimetype="image/png")
+    resp.headers["Cache-Control"] = "public, max-age=604800"
+    return resp
+
+
+# ==================== 9. Core Flask Routes ====================
 @app.route("/")
 def index():
     return Response(INDEX_HTML, mimetype="text/html")
@@ -1408,10 +1741,31 @@ def index():
 
 @app.route("/healthz")
 def healthz():
+    now_ts = time.time()
     with state_lock:
         ticks = len(raw_ticks)
         updated = latest_price_data.get("last_updated", "-")
-    return jsonify({"status": "ok", "ticks": ticks, "last_updated": updated})
+        last_ok = health_state["last_fetch_ok_ts"]
+        consec_err = health_state["consecutive_errors"]
+        fetch_errs = health_state["fetch_errors"]
+        last_err = health_state["last_error"]
+        bk_ok = backup_state["last_remote_ok"]
+
+    age_sec = round(now_ts - last_ok, 1) if last_ok > 0 else None
+    api_status = "init" if last_ok == 0 else ("degraded" if consec_err >= 3 or (age_sec and age_sec > 120) else "ok")
+    return jsonify({
+        "status": "ok",
+        "version": APP_VERSION,
+        "api_status": api_status,
+        "uptime_sec": round(now_ts - start_ts, 1),
+        "ticks": ticks,
+        "last_updated": updated,
+        "last_fetch_age_sec": age_sec,
+        "fetch_errors": fetch_errs,
+        "last_error": last_err,
+        "worker_active": bool(is_bg_owner and not shutdown_event.is_set()),
+        "backup_ok": bk_ok,
+    })
 
 
 @app.route("/api/candles")
@@ -1428,12 +1782,18 @@ def get_analysis():
     tf = request.args.get("tf", "1h").lower()
     if tf not in TF_CONFIG:
         tf = "1h"
+    client_rev = request.args.get("rev", "").strip()
     with state_lock:
+        cur_rev = analysis_rev
+        if client_rev and client_rev.isdigit() and int(client_rev) == cur_rev:
+            return jsonify({"unchanged": True, "rev": cur_rev, "backup": get_backup_summary()})
         candles = ohlc_candles.get(tf, [])
         markers = chart_markers.get(tf, [])
         dash = dashboard_data.get(tf, {})
     return jsonify({
         "tf": tf,
+        "rev": cur_rev,
+        "auth_required": bool(BACKUP_ADMIN_KEY),
         "candles": candles,
         "markers": markers,
         "dashboard": dash,
@@ -1444,7 +1804,11 @@ def get_analysis():
 @app.route("/api/live")
 def get_live():
     with state_lock:
-        return jsonify(dict(latest_price_data))
+        payload = dict(latest_price_data)
+        last_ok = health_state["last_fetch_ok_ts"]
+        payload["data_age_sec"] = round(time.time() - last_ok, 1) if last_ok > 0 else None
+        payload["fetch_errors"] = health_state["fetch_errors"]
+    return jsonify(payload)
 
 
 @app.route("/api/backup")
@@ -1454,11 +1818,21 @@ def download_backup():
     return jsonify({"error": "No backup file found yet"}), 404
 
 
-@app.route("/api/backup-now", methods=["GET", "POST"])
+@app.route("/api/backup-now", methods=["POST"])
 def trigger_backup_now():
+    global last_manual_backup_ts
+    if not is_admin_authorized():
+        return jsonify({"success": False, "error": "กรุณาระบุ BACKUP_ADMIN_KEY ให้ถูกต้อง"}), 401
+
+    now_ts = time.time()
     with state_lock:
+        if now_ts - last_manual_backup_ts < MANUAL_BACKUP_COOLDOWN_SEC:
+            wait_s = int(math.ceil(MANUAL_BACKUP_COOLDOWN_SEC - (now_ts - last_manual_backup_ts)))
+            return jsonify({"success": False, "error": f"กรุณารออีก {wait_s} วินาทีก่อน Backup ซ้ำ"}), 429
+        last_manual_backup_ts = now_ts
         has_ticks = len(raw_ticks) > 0
         count = len(raw_ticks)
+
     if not os.path.exists(TICKS_FILE) and has_ticks:
         save_ticks_local()
     ok = safe_remote_backup(force=True)
@@ -1470,8 +1844,7 @@ def restore_from_upload():
     """กู้คืน gold_ticks.json จากไฟล์สำรอง (ต้องตั้ง BACKUP_ADMIN_KEY บน Render)"""
     if not BACKUP_ADMIN_KEY:
         return jsonify({"error": "Restore endpoint disabled: set BACKUP_ADMIN_KEY on Render"}), 403
-    req_key = request.headers.get("X-Backup-Key", "").strip()
-    if req_key != BACKUP_ADMIN_KEY:
+    if not is_admin_authorized():
         return jsonify({"error": "Unauthorized"}), 401
 
     uploaded = request.get_json(silent=True)
@@ -1485,17 +1858,31 @@ def restore_from_upload():
     if not valid:
         return jsonify({"error": "No valid tick entries found"}), 400
 
-    global raw_ticks
+    global raw_ticks, ticks_version, last_alerted_bar_ts
     with state_lock:
         raw_ticks = valid[-MAX_TICKS:]
+        ticks_version += 1
         last_price = raw_ticks[-1]["price"]
     save_ticks_local()
     now_ts = int(datetime.now(TH_TZ).timestamp())
-    rebuild_all_timeframes(now_ts, last_price, 0.0, "RESTORED")
+    h1_ev = rebuild_all_timeframes(now_ts, last_price, 0.0, "RESTORED", force=True)
+    if h1_ev is not None:
+        last_alerted_bar_ts = h1_ev["bar_open_ts"]
     ok = safe_remote_backup(force=True)
     return jsonify({"success": True, "ticks_count": len(valid), "remote_backup_ok": ok})
 
 
 if __name__ == "__main__":
+    # เมื่อรันบน Windows/เครื่องส่วนตัวโดยตรง ให้ chain signal handler อย่างปลอดภัย (ไม่ใช้ os._exit)
+    def _handle_exit(signum, frame):
+        flush_backup_on_shutdown()
+        raise SystemExit(0)
+
+    for _sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            signal.signal(_sig, _handle_exit)
+        except Exception:
+            pass
+
     port = int(os.environ.get("PORT", 5000))
     app.run(host="0.0.0.0", port=port, debug=False)
