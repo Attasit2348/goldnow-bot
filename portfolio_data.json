@@ -9,7 +9,7 @@
       "buy_price": 59980.0,
       "invested": 10000.0,
       "buyback_plan": 0.0,
-      "note": "10000",
+      "note": "ไม้ที่ 1",
       "created_at": "2026-12-21"
     },
     {
@@ -23,5 +23,5 @@
   ],
   "realized_pnl": 0.0,
   "history": [],
-  "updated_at": "2026-12-21 18:30:16"
+  "updated_at": "2026-12-21 18:30:50"
 }
