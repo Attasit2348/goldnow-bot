@@ -8,7 +8,7 @@
       "id": "seed-1",
       "buy_price": 59750.0,
       "invested": 10000.0,
-      "buyback_plan": 59340.0,
+      "buyback_plan": 59945.0,
       "note": "ไม้ที่ 1",
       "created_at": "2026-12-21"
     },
@@ -16,12 +16,12 @@
       "id": "seed-2",
       "buy_price": 59980.0,
       "invested": 10000.0,
-      "buyback_plan": 59340.0,
+      "buyback_plan": 59945.0,
       "note": "ไม้ที่ 2",
       "created_at": "2026-12-21"
     }
   ],
   "realized_pnl": 0.0,
   "history": [],
-  "updated_at": "2026-12-21 16:26:03"
+  "updated_at": "2026-12-21 16:44:09"
 }
