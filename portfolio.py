@@ -1175,7 +1175,7 @@ PORT_HTML = """<!DOCTYPE html>
       arcG.setAttribute('stroke-dasharray', `${goldLen.toFixed(1)} ${(circ - goldLen).toFixed(1)}`);
       arcC.setAttribute('stroke-dasharray', `${cashLen.toFixed(1)} ${(circ - cashLen).toFixed(1)}`);
       arcC.setAttribute('stroke-dashoffset', `${(-goldLen).toFixed(1)}`);
-      document.getElementById('donutPct').innerText = `${Math.round(goldRatio * 100)}%`;
+      document.getElementById('donutPct').textContent = `${Math.round(goldRatio * 100)}%`;
       document.getElementById('legGold').innerText = `${fmtMoney(t.totalInv, 0)} ฿ (${fmtMoney(goldRatio * 100, 1)}%)`;
       document.getElementById('legCash').innerText = `${fmtMoney(t.cash, 0)} ฿ (${fmtMoney(cashRatio * 100, 1)}%)`;
 
