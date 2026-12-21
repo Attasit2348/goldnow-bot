@@ -9,7 +9,7 @@
   "max_alert_spread": 0.0,
   "mute_weekend": false,
   "buz_en": true,
-  "buz_vol": 80,
+  "buz_vol": 100,
   "browser_notify": false,
-  "updated_at": "2026-12-21 15:12:51"
+  "updated_at": "2026-12-21 15:24:34"
 }
