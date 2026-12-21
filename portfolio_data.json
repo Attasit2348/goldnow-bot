@@ -6,7 +6,7 @@
   "positions": [
     {
       "id": "seed-1",
-      "buy_price": 59980.0,
+      "buy_price": 59750.0,
       "invested": 10000.0,
       "buyback_plan": 59350.0,
       "note": "ไม้ที่ 1",
@@ -14,7 +14,7 @@
     },
     {
       "id": "seed-2",
-      "buy_price": 59750.0,
+      "buy_price": 59980.0,
       "invested": 10000.0,
       "buyback_plan": 59350.0,
       "note": "ไม้ที่ 2",
@@ -23,5 +23,5 @@
   ],
   "realized_pnl": 0.0,
   "history": [],
-  "updated_at": "2026-12-21 11:09:13"
+  "updated_at": "2026-12-21 15:08:20"
 }
