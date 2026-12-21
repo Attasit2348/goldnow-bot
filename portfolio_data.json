@@ -1,14 +1,14 @@
 {
   "capital": 65677.51,
   "normal_spread": 80.0,
-  "risk_pct": 2.0,
+  "risk_pct": 1.0,
   "mm_budget": 0.0,
   "positions": [
     {
       "id": "seed-1",
       "buy_price": 59750.0,
       "invested": 10000.0,
-      "buyback_plan": 59350.0,
+      "buyback_plan": 59560.0,
       "note": "ไม้ที่ 1",
       "created_at": "2026-12-21"
     },
@@ -16,12 +16,12 @@
       "id": "seed-2",
       "buy_price": 59980.0,
       "invested": 10000.0,
-      "buyback_plan": 59350.0,
+      "buyback_plan": 59560.0,
       "note": "ไม้ที่ 2",
       "created_at": "2026-12-21"
     }
   ],
   "realized_pnl": 0.0,
   "history": [],
-  "updated_at": "2026-12-21 15:34:03"
+  "updated_at": "2026-12-21 16:15:15"
 }
