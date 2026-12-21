@@ -13,6 +13,7 @@ import pandas as pd
 from datetime import datetime, timezone, timedelta
 from backup_manager import restore_file, backup_file
 from gold_monitor import monitor_bp, start_monitor_worker, update_gold_price, flush_config_backup
+from portfolio import port_bp, init_portfolio, flush_portfolio_backup
 from pwa_assets import get_icon_png, build_root_manifest, build_sw_js, OFFLINE_HTML
 
 try:
@@ -23,6 +24,7 @@ except ImportError:
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024  # จำกัดอัปโหลดไม่เกิน 10 MB
 app.register_blueprint(monitor_bp)
+app.register_blueprint(port_bp)
 
 # ==================== 1. การตั้งค่าระบบ (Env Vars / Pine v3.2 Params) ====================
 APP_VERSION = "3.2.2-pwa"
@@ -1005,6 +1007,7 @@ def flush_backup_on_shutdown():
             save_ticks_local()
             safe_remote_backup(force=True)
         flush_config_backup()
+        flush_portfolio_backup()
     except Exception as e:
         log_msg("Shutdown", f"Backup error ({type(e).__name__})")
 
@@ -1174,6 +1177,16 @@ def fetch_hsh_api():
         shutdown_event.wait(sleep_sec)
 
 
+def _get_live_for_port():
+    with state_lock:
+        return dict(latest_price_data)
+
+
+def _get_analysis_for_port():
+    with state_lock:
+        return dict(dashboard_data.get("1h") or {})
+
+
 def boot_services():
     global worker_started, is_bg_owner
     if worker_started:
@@ -1181,6 +1194,7 @@ def boot_services():
     worker_started = True
     init_storage()
     start_monitor_worker(auto_fetch=False)
+    init_portfolio(live_provider=_get_live_for_port, analysis_provider=_get_analysis_for_port)
 
     if _acquire_worker_lock():
         is_bg_owner = True
@@ -1226,6 +1240,7 @@ INDEX_HTML = """<!DOCTYPE html>
     .tf-btn, .nav-btn { background: #0f172a; color: #cbd5e1; border: 1px solid #475569; padding: 6px 12px; border-radius: 8px; font-size: 13px; font-weight: 600; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 4px; }
     .tf-btn.active { background: #0284c7; color: #fff; border-color: #38bdf8; }
     .nav-btn.mon { background: rgba(250, 204, 21, 0.14); color: #facc15; border-color: #ca8a04; }
+    .nav-btn.port { background: rgba(56, 189, 248, 0.14); color: #38bdf8; border-color: #0284c7; }
     .kpi-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; margin-bottom: 10px; }
     .kpi { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 10px 12px; }
     .kpi-lbl { font-size: 11px; color: #94a3b8; margin-bottom: 3px; }
@@ -1288,6 +1303,7 @@ INDEX_HTML = """<!DOCTYPE html>
         <button class="tf-btn active" data-tf="1h" onclick="setTF('1h')">1H</button>
         <button class="tf-btn" data-tf="4h" onclick="setTF('4h')">4H</button>
         <button class="tf-btn" data-tf="1d" onclick="setTF('1d')">1D</button>
+        <a class="nav-btn port" href="/port">💼 Portfolio</a>
         <a class="nav-btn mon" href="/monitor">🔔 Monitor</a>
         <button class="nav-btn" onclick="triggerBackup()">💾 Backup</button>
         <a class="nav-btn" href="/api/backup">⬇ JSON</a>
@@ -1759,7 +1775,7 @@ def add_security_headers(resp):
     resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
     resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     resp.headers.setdefault("Permissions-Policy", "microphone=(), camera=(), geolocation=()")
-    if request.path.startswith("/api/") or request.path.startswith("/monitor/api/"):
+    if request.path.startswith("/api/") or request.path.startswith("/monitor/api/") or request.path.startswith("/port/api/"):
         resp.headers["Cache-Control"] = "no-store"
     return resp
 
@@ -1771,7 +1787,7 @@ def root_manifest():
 
 @app.route("/sw.js")
 def root_service_worker():
-    resp = Response(build_sw_js("thgold-pwa-v2"), mimetype="application/javascript")
+    resp = Response(build_sw_js("thgold-pwa-v3"), mimetype="application/javascript")
     resp.headers["Service-Worker-Allowed"] = "/"
     resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
     return resp

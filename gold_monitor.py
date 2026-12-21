@@ -555,6 +555,7 @@ INDEX_HTML = """<!DOCTYPE html>
     .card { background: #1e293b; border-radius: 18px; padding: 18px; width: 100%; max-width: 440px; box-shadow: 0 10px 25px rgba(0,0,0,0.5); border: 1px solid #334155; }
     .head-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 10px; }
     .head-link { background: #0f172a; color: #cbd5e1; border: 1px solid #475569; padding: 6px 10px; border-radius: 8px; font-size: 12px; font-weight: 600; text-decoration: none; cursor: pointer; white-space: nowrap; }
+    .head-link.port { background: rgba(56, 189, 248, 0.12); color: #38bdf8; border-color: #0284c7; }
     .head-link.install { background: rgba(56, 189, 248, 0.14); color: #38bdf8; border-color: #0284c7; }
     .head-link.install.ready { background: #0284c7; color: #fff; }
     h2 { font-size: 19px; text-align: center; margin-bottom: 12px; color: #facc15; }
@@ -632,7 +633,10 @@ INDEX_HTML = """<!DOCTYPE html>
 <body>
   <div class="card">
     <div class="head-row">
-      <a class="head-link" href="/">← กราฟวิเคราะห์</a>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <a class="head-link" href="/">← กราฟ</a>
+        <a class="head-link port" href="/port">💼 Port</a>
+      </div>
       <button type="button" class="head-link install" id="installBtn" onclick="installPWA()">📲 ติดตั้งแอป</button>
     </div>
 
@@ -1286,7 +1290,7 @@ def manifest():
 
 @monitor_bp.route("/sw.js")
 def service_worker():
-    resp = Response(build_sw_js("gold965-monitor-v2"), mimetype="application/javascript")
+    resp = Response(build_sw_js("gold965-monitor-v3"), mimetype="application/javascript")
     resp.headers["Service-Worker-Allowed"] = "/monitor"
     resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
     return resp

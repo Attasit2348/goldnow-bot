@@ -183,6 +183,12 @@ def build_root_manifest() -> dict:
         ],
         "shortcuts": [
             {
+                "name": "Port Check Dashboard",
+                "short_name": "Port Check",
+                "url": "/port",
+                "icons": [{"src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png"}],
+            },
+            {
                 "name": "GOLD96.5 Monitor",
                 "short_name": "Monitor",
                 "url": "/monitor",
@@ -206,6 +212,29 @@ def build_root_manifest() -> dict:
                 "url": "/?tf=1d",
                 "icons": [{"src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png"}],
             },
+        ],
+    }
+
+
+def build_port_manifest() -> dict:
+    return {
+        "id": "/port",
+        "name": "GOLD96.5 Port Check",
+        "short_name": "Port Check",
+        "description": "ตรวจสอบและอัปเดตพอร์ตทองคำแท่ง 96.5% แบบ Real-time พร้อมคำนวณเท่าทุนและ Money Management",
+        "start_url": "/port",
+        "scope": "/port",
+        "display": "standalone",
+        "display_override": ["standalone", "minimal-ui"],
+        "orientation": "any",
+        "background_color": "#0f172a",
+        "theme_color": "#0f172a",
+        "lang": "th",
+        "categories": ["finance", "utilities"],
+        "icons": [
+            {"src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+            {"src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+            {"src": "/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"},
         ],
     }
 
@@ -260,7 +289,7 @@ OFFLINE_HTML = """<!DOCTYPE html>
 """
 
 
-def build_sw_js(cache_name: str = "thgold-pwa-v2") -> str:
+def build_sw_js(cache_name: str = "thgold-pwa-v3") -> str:
     return f"""const CACHE_NAME = '{cache_name}';
 const PRECACHE_URLS = [
   '/offline',
@@ -294,7 +323,7 @@ self.addEventListener('fetch', (event) => {{
   if (url.origin !== self.location.origin) return;
 
   // ห้ามแคช API หรือ Health Check เพื่อให้ได้ราคาจริงเสมอ
-  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/monitor/api/') || url.pathname === '/healthz') {{
+  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/monitor/api/') || url.pathname.startsWith('/port/api/') || url.pathname === '/healthz') {{
     return;
   }}
 
