@@ -8,7 +8,7 @@
       "id": "tmp-1797852504774-761",
       "buy_price": 59980.0,
       "invested": 10000.0,
-      "buyback_plan": 59200.0,
+      "buyback_plan": 0.0,
       "note": "ไม้ที่ 1",
       "created_at": "2026-12-21"
     },
@@ -23,5 +23,5 @@
   ],
   "realized_pnl": 0.0,
   "history": [],
-  "updated_at": "2026-12-21 19:10:07"
+  "updated_at": "2026-12-22 12:59:43"
 }
