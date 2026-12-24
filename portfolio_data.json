@@ -1,17 +1,9 @@
 {
-  "capital": 65677.51,
+  "capital": 65392.41,
   "normal_spread": 80.0,
   "risk_pct": 1.0,
   "mm_budget": 0.0,
   "positions": [
-    {
-      "id": "tmp-1797852504774-761",
-      "buy_price": 59980.0,
-      "invested": 10000.0,
-      "buyback_plan": 58260.0,
-      "note": "ไม้ที่ 1",
-      "created_at": "2026-12-21"
-    },
     {
       "id": "tmp-1797852552167-711",
       "buy_price": 59750.0,
@@ -21,7 +13,21 @@
       "created_at": "2026-12-21"
     }
   ],
-  "realized_pnl": 0.0,
-  "history": [],
-  "updated_at": "2026-12-24 09:22:53"
+  "realized_pnl": -285.1,
+  "history": [
+    {
+      "id": "97a1a39a9b",
+      "buy_price": 59980.0,
+      "invested": 10000.0,
+      "weight": 0.166722,
+      "sell_price": 58270.0,
+      "pnl": -285.1,
+      "pnl_pct": -2.851,
+      "note": "ไม้ที่ 1",
+      "created_at": "2026-12-21",
+      "closed_at": "2026-12-24",
+      "capital_updated": true
+    }
+  ],
+  "updated_at": "2026-12-24 09:23:04"
 }
