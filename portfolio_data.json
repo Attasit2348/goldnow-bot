@@ -1,5 +1,5 @@
 {
-  "capital": 651433.0,
+  "capital": 65141.33,
   "normal_spread": 80.0,
   "risk_pct": 1.0,
   "mm_budget": 0.0,
@@ -33,5 +33,5 @@
       "capital_updated": true
     }
   ],
-  "updated_at": "2026-12-24 09:24:11"
+  "updated_at": "2026-12-24 09:36:03"
 }
