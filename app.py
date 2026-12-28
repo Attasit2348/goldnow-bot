@@ -4,6 +4,7 @@ import threading
 import time
 import os
 import json
+import gzip
 import math
 import hmac
 import signal
@@ -45,11 +46,13 @@ TH_TZ = timezone(timedelta(hours=7))
 FETCH_INTERVAL = max(2, int(os.environ.get("FETCH_INTERVAL", "5")))
 REBUILD_MIN_INTERVAL = max(5, int(os.environ.get("REBUILD_MIN_INTERVAL", "15")))
 UNCHANGED_TICK_INTERVAL = max(30, int(os.environ.get("UNCHANGED_TICK_INTERVAL", "300")))
-TICK_RETENTION_DAYS = max(1, int(os.environ.get("TICK_RETENTION_DAYS", "60")))
-MAX_TICKS = max(1000, int(os.environ.get("MAX_TICKS", "80000")))
-BACKUP_INTERVAL_MIN = max(1, int(os.environ.get("BACKUP_INTERVAL_MIN", "30")))
+TICK_RETENTION_DAYS = max(1, int(os.environ.get("TICK_RETENTION_DAYS", "731")))
+MAX_TICKS = max(80000, int(os.environ.get("MAX_TICKS", "80000")))
+BACKUP_INTERVAL_MIN = max(1, int(os.environ.get("BACKUP_INTERVAL_MIN", "1440")))
 MANUAL_BACKUP_COOLDOWN_SEC = max(5, int(os.environ.get("MANUAL_BACKUP_COOLDOWN_SEC", "15")))
 LOOKBACK_BARS = max(50, int(os.environ.get("LOOKBACK_BARS", "500")))
+REMOTE_TICKS_NAME = "gold_ticks.json.gz"
+TICK_DETAIL_HOURS = 2
 
 # พารามิเตอร์จาก Pine Script: Thai Gold 96.5% Analyst v3.2 (Fast MTF)
 ROUND_STEP = float(os.environ.get("ROUND_STEP", "10.0"))
@@ -254,12 +257,25 @@ def send_telegram_alert(message):
 def rma_series(series: pd.Series, length: int) -> pd.Series:
     return series.ewm(alpha=1.0 / length, adjust=False, min_periods=1).mean()
 
+
+def compress_ticks_backup(raw_bytes: bytes) -> bytes:
+    return gzip.compress(raw_bytes, mtime=0)
+
+
 # ==================== 4. Technical Analysis Engine (Ported from Pine v3.2) ====================
 def build_ohlc_from_ticks(df_ticks: pd.DataFrame, tf_key: str) -> pd.DataFrame:
     rule = TF_CONFIG[tf_key]["rule"]
     tf_sec = TF_CONFIG[tf_key]["sec"]
 
-    resampled = df_ticks["price"].resample(rule, label="left", closed="left")
+    # Gold spot 4H/1D candles use UTC session boundaries:
+    # 4H: 00/04/08/12/16/20 UTC
+    # 1D: 00:00 UTC
+    df_spot = df_ticks.copy()
+    df_spot.index = df_spot.index.tz_convert("UTC")
+    resample_kwargs = {"label": "left", "closed": "left"}
+    if tf_key in ("1h", "4h"):
+        resample_kwargs["origin"] = "epoch"
+    resampled = df_spot["price"].resample(rule, **resample_kwargs)
     ohlc = resampled.ohlc()
     ohlc["volume"] = resampled.count()
     ohlc = ohlc.dropna(subset=["open", "high", "low", "close"]).copy()
@@ -753,7 +769,7 @@ def evaluate_signals_and_plan(df: pd.DataFrame, now_ts: int, live_sell: float, l
                 "change_baht": fmt_signed_price(change_baht),
                 "change_pct": fmt_pct(change_pct),
                 "change_sign": 1 if (change_baht is not None and change_baht >= 0) else (-1 if change_baht is not None else 0),
-                "source_time": df.index[-1].strftime("%d/%m %H:%M"),
+                "source_time": df.index[-1].tz_convert(TH_TZ).strftime("%d/%m %H:%M"),
                 "data_status": data_status,
                 "bar_oh": f"{fmt_price(o)} / {fmt_price(h)}",
                 "bar_lc": f"{fmt_price(l)} / {fmt_price(c)}",
@@ -822,7 +838,7 @@ def rebuild_all_timeframes(now_ts: int, live_sell: float, live_buy: float, data_
         ticks_copy = list(raw_ticks)
 
     df_ticks = pd.DataFrame(ticks_copy)
-    df_ticks["dt"] = pd.to_datetime(df_ticks["time"], unit="s", utc=True).dt.tz_convert(TH_TZ)
+    df_ticks["dt"] = pd.to_datetime(df_ticks["time"], unit="s", utc=True)
     df_ticks = df_ticks.sort_values("dt").set_index("dt")
 
     dfs_base = {}
@@ -907,7 +923,13 @@ def safe_remote_backup(force=False, interval_minutes=BACKUP_INTERVAL_MIN):
             else:
                 return False
 
-        ok = bool(backup_file(TICKS_FILE, force=True)) if force else bool(backup_file(TICKS_FILE, interval_minutes=interval_minutes))
+        ok = bool(backup_file(
+            TICKS_FILE,
+            force=force,
+            interval_minutes=interval_minutes,
+            remote_name=REMOTE_TICKS_NAME,
+            sanitizer=compress_ticks_backup,
+        ))
         with state_lock:
             if ok:
                 backup_state["last_remote_backup"] = datetime.now(TH_TZ).strftime("%d/%m %H:%M:%S")
@@ -941,10 +963,56 @@ def validate_ticks_list(data):
     return [{"time": k, "price": cleaned[k]} for k in sorted(cleaned.keys())]
 
 
+def compact_tick_history(ticks, now_ts: int):
+    """Keep recent ticks and represent older history as four points per hourly OHLC bar."""
+    detail_cutoff = (now_ts // 3600 - TICK_DETAIL_HOURS) * 3600
+    retention_cutoff = ((now_ts - TICK_RETENTION_DAYS * 86400) // 3600) * 3600
+    hourly = {}
+    recent = []
+
+    for tick in ticks:
+        tick_ts = int(tick["time"])
+        if tick_ts < retention_cutoff:
+            continue
+        if tick_ts >= detail_cutoff:
+            recent.append(tick)
+            continue
+        hour_ts = (tick_ts // 3600) * 3600
+        hourly.setdefault(hour_ts, []).append(tick)
+
+    compacted = []
+    for hour_ts, hour_ticks in hourly.items():
+        hour_ticks.sort(key=lambda tick: tick["time"])
+        prices = [float(tick["price"]) for tick in hour_ticks]
+        for offset, price in enumerate((prices[0], max(prices), min(prices), prices[-1])):
+            compacted.append({"time": hour_ts + offset, "price": price})
+
+    compacted.extend(recent)
+    compacted.sort(key=lambda tick: tick["time"])
+    return compacted[-MAX_TICKS:]
+
+
+def compact_ticks_in_memory(now_ts: int) -> bool:
+    global raw_ticks, ticks_version
+    with state_lock:
+        compacted = compact_tick_history(raw_ticks, now_ts)
+        if compacted == raw_ticks:
+            return False
+        raw_ticks = compacted
+        ticks_version += 1
+        return True
+
+
+def decode_ticks_bytes(raw_bytes: bytes):
+    if raw_bytes.startswith(b"\x1f\x8b"):
+        raw_bytes = gzip.decompress(raw_bytes)
+    return json.loads(raw_bytes.decode("utf-8"))
+
+
 def is_valid_ticks_bytes(raw_bytes: bytes) -> bool:
     """ป้องกัน backup_manager เขียนทับไฟล์โลคัลหากไฟล์จาก GitHub เสียหรือว่าง"""
     try:
-        data = json.loads(raw_bytes.decode("utf-8"))
+        data = decode_ticks_bytes(raw_bytes)
         valid = validate_ticks_list(data)
         return len(valid) > 0
     except Exception:
@@ -956,13 +1024,17 @@ def load_ticks_from_disk():
     if not os.path.exists(TICKS_FILE) or os.path.getsize(TICKS_FILE) == 0:
         return False
     try:
-        with open(TICKS_FILE, "r", encoding="utf-8") as f:
-            loaded = json.load(f)
+        with open(TICKS_FILE, "rb") as f:
+            raw_bytes = f.read()
+        was_compressed = raw_bytes.startswith(b"\x1f\x8b")
+        loaded = decode_ticks_bytes(raw_bytes)
         valid = validate_ticks_list(loaded)
         if valid:
             with state_lock:
                 raw_ticks = valid[-MAX_TICKS:]
                 ticks_version += 1
+            if was_compressed:
+                save_ticks_local()
             return True
     except Exception as e:
         log_msg("Storage", f"Corrupt/unreadable {TICKS_FILE} ({type(e).__name__})")
@@ -975,10 +1047,20 @@ def init_storage():
         with state_lock:
             backup_state["restore_attempted"] = True
         try:
-            restore_file(TICKS_FILE, validator=is_valid_ticks_bytes)
+            restored = restore_file(
+                TICKS_FILE,
+                validator=is_valid_ticks_bytes,
+                remote_name=REMOTE_TICKS_NAME,
+            )
+            if not restored:
+                restore_file(TICKS_FILE, validator=is_valid_ticks_bytes, remote_name="gold_ticks.json")
         except Exception as e:
             log_msg("Storage", f"Restore error ({type(e).__name__})")
         load_ticks_from_disk()
+
+    now_ts = int(datetime.now(TH_TZ).timestamp())
+    if compact_ticks_in_memory(now_ts):
+        save_ticks_local()
 
     with state_lock:
         tick_count = len(raw_ticks)
@@ -986,7 +1068,6 @@ def init_storage():
         latest_price_data["ticks_count"] = tick_count
 
     if tick_count > 0:
-        now_ts = int(datetime.now(TH_TZ).timestamp())
         h1_ev = rebuild_all_timeframes(now_ts, last_price, 0.0, "RESTORED", force=True)
         if h1_ev is not None:
             last_alerted_bar_ts = h1_ev["bar_open_ts"]
@@ -1042,7 +1123,12 @@ def get_backup_summary():
         last_ok = backup_state["last_remote_ok"]
 
     days_covered = round((last_ts - first_ts) / 86400.0, 1) if (first_ts and last_ts and last_ts >= first_ts) else 0.0
-    file_kb = round(os.path.getsize(TICKS_FILE) / 1024.0, 1) if os.path.exists(TICKS_FILE) else 0.0
+    file_kb = 0.0
+    if os.path.exists(TICKS_FILE):
+        with open(TICKS_FILE, "rb") as f:
+            local_bytes = f.read()
+        compressed_bytes = local_bytes if local_bytes.startswith(b"\x1f\x8b") else gzip.compress(local_bytes)
+        file_kb = round(len(compressed_bytes) / 1024.0, 1)
     return {
         "ticks_count": n,
         "days_covered": days_covered,
@@ -1061,6 +1147,7 @@ def fetch_hsh_api():
     global raw_ticks, ticks_version, last_alerted_bar_ts
     last_local_save = 0.0
     last_rebuild_ts = 0.0
+    last_compact_hour = int(time.time() // 3600)
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
 
     while not shutdown_event.is_set():
@@ -1112,7 +1199,7 @@ def fetch_hsh_api():
                             )
                             if should_append:
                                 raw_ticks.append({"time": now_ts, "price": sell_price})
-                                cutoff = now_ts - (TICK_RETENTION_DAYS * 86400)
+                                cutoff = ((now_ts - TICK_RETENTION_DAYS * 86400) // 3600) * 3600
                                 if raw_ticks[0]["time"] < cutoff:
                                     raw_ticks = [t for t in raw_ticks if t["time"] >= cutoff]
                                 if len(raw_ticks) > MAX_TICKS:
@@ -1120,6 +1207,14 @@ def fetch_hsh_api():
                                 ticks_version += 1
                                 appended = True
                         tick_count = len(raw_ticks)
+
+                    compact_hour = now_ts // 3600
+                    if compact_hour != last_compact_hour:
+                        if compact_ticks_in_memory(now_ts):
+                            appended = True
+                            with state_lock:
+                                tick_count = len(raw_ticks)
+                        last_compact_hour = compact_hour
 
                     if tick_count > 0 and (now_ts - last_rebuild_ts >= REBUILD_MIN_INTERVAL):
                         h1_ev = rebuild_all_timeframes(now_ts, sell_price, buy_price, data_status)
@@ -1368,7 +1463,7 @@ INDEX_HTML = """<!DOCTYPE html>
     </div>
 
     <div class="backup-bar">
-      <div>Ticks: <b id="bkTicks">-</b> · ช่วงข้อมูล: <b id="bkDays">-</b> วัน (<b id="bkKB">-</b> KB) · แท่ง: <b>1H <span id="bk1h">-</span> / 4H <span id="bk4h">-</span> / 1D <span id="bk1d">-</span></b></div>
+      <div>จุดข้อมูล: <b id="bkTicks">-</b> · ย้อนหลัง: <b id="bkDays">-</b> วัน · Backup gzip: <b id="bkKB">-</b> KB · แท่ง: <b>1H <span id="bk1h">-</span> / 4H <span id="bk4h">-</span> / 1D <span id="bk1d">-</span></b></div>
       <div>Local Save: <b id="bkLocal">-</b> · Remote Backup: <b id="bkRemote">-</b></div>
     </div>
   </div>
