@@ -29,7 +29,7 @@ app.register_blueprint(monitor_bp)
 app.register_blueprint(port_bp)
 
 # ==================== 1. การตั้งค่าระบบ (Env Vars / Pine v3.2 Params) ====================
-APP_VERSION = "3.2.2-pwa"
+APP_VERSION = "3.2.3-pwa"
 TELEGRAM_BOT_TOKEN = (os.environ.get("TELEGRAM_BOT_TOKEN") or os.environ.get("TG_BOT_TOKEN") or "").strip()
 TELEGRAM_CHAT_ID = (os.environ.get("TELEGRAM_CHAT_ID") or os.environ.get("TG_CHAT_ID") or "").strip()
 BACKUP_ADMIN_KEY = (os.environ.get("BACKUP_ADMIN_KEY") or os.environ.get("MONITOR_ADMIN_KEY") or "").strip()
@@ -51,6 +51,13 @@ NY_TZ = ZoneInfo(NY_TZ_NAME)
 # "ny18" = เริ่มกริด 4H ที่ 18:00 NY (ฤดูหนาวไทย 06/10/14/18/22/02 | ฤดูร้อน 05/09/13/17/21/01)
 # "utc"  = แบบเดิม (1D 07:00 น. ตลอดปี)
 SESSION_MODE = os.environ.get("SESSION_MODE", "ny17").strip().lower()
+
+# ช่วงราคา GOLD NOW หยุดขยับ 02:00-04:59 น. (เวลาไทย)
+GOLDNOW_PAUSE_HOURS_TH = (2, 3, 4)
+
+# เก็บช่วง 05:00-05:59 น. (ตรงกับ 17:00-17:59 NY ในฤดูหนาว) ใช้เฉพาะโหมด ny17
+# ตั้ง Env Var GOLDNOW_KEEP_05_HOUR=0 บน Render หากต้องการข้ามชั่วโมง Rollover ตาม XAU/USD
+GOLDNOW_KEEP_05_HOUR = os.environ.get("GOLDNOW_KEEP_05_HOUR", "1").strip().lower() in ("1", "true", "yes", "on")
 
 FETCH_INTERVAL = max(2, int(os.environ.get("FETCH_INTERVAL", "5")))
 REBUILD_MIN_INTERVAL = max(5, int(os.environ.get("REBUILD_MIN_INTERVAL", "15")))
@@ -156,17 +163,27 @@ def is_market_closed(now_dt: datetime) -> bool:
     return (now_dt.weekday() in (5, 6)) or (now_dt.strftime("%Y-%m-%d") in MARKET_HOLIDAYS)
 
 
+def _allow_keep_05_hour() -> bool:
+    return GOLDNOW_KEEP_05_HOUR and (SESSION_MODE == "ny17")
+
+
 def is_ny_spot_closed(now_dt: datetime) -> bool:
-    """ปิดตลาด Gold Spot ตามเวลา NY: ศุกร์ 17:00 -> อาทิตย์ 18:00 NY และพักรายวัน 17:00-18:00 NY"""
+    """ปิดตลาด Gold Spot ตามเวลา NY:
+    - ศุกร์ 17:00 NY -> อาทิตย์ 17:00 NY (โหมด ny17 + เก็บ 05:00 น.) หรือ 18:00 NY
+    - พักรายวัน 17:00-17:59 NY (ข้ามเฉพาะเมื่อไม่ได้เปิดเก็บ 05:00 น. ในโหมด ny17)
+    """
     if now_dt.strftime("%Y-%m-%d") in MARKET_HOLIDAYS:
         return True
     ny_dt = now_dt.astimezone(NY_TZ)
     wd, hr = ny_dt.weekday(), ny_dt.hour
+    allow_05 = _allow_keep_05_hour()
+    open_sun_hour = 17 if allow_05 else 18
+    daily_rollover = (not allow_05) and (hr == 17)
     return (
         (wd == 4 and hr >= 17)
         or (wd == 5)
-        or (wd == 6 and hr < 18)
-        or (hr == 17)
+        or (wd == 6 and hr < open_sun_hour)
+        or daily_rollover
     )
 
 
@@ -308,9 +325,33 @@ def build_ohlc_from_ticks(df_ticks: pd.DataFrame, tf_key: str) -> pd.DataFrame:
         return pd.DataFrame()
 
     df_spot = df_ticks.copy()
+
+    # กรองช่วงราคา GOLD NOW หยุดนิ่ง 02:00-04:59 น. (เวลาไทย) ออกจากทั้งข้อมูลเก่าและใหม่
+    th_hours = df_spot.index.tz_convert(TH_TZ).hour
+    df_spot = df_spot[~th_hours.isin(GOLDNOW_PAUSE_HOURS_TH)].copy()
+    if df_spot.empty:
+        return pd.DataFrame()
+
     epoch = pd.Timestamp("1970-01-01", tz="UTC")
 
     if SESSION_MODE in ("ny17", "ny18"):
+        ny_idx = df_spot.index.tz_convert(NY_TZ_NAME)
+        allow_05 = _allow_keep_05_hour()
+        open_sun_hour = 17 if allow_05 else 18
+        wd = ny_idx.weekday
+        hr = ny_idx.hour
+
+        # กรองช่วงปิดตลาด NY (รวมวันเสาร์ ~09:00 น. หากมีข้อมูลเก่าหลุดค้าง)
+        ny_closed_mask = ((wd == 4) & (hr >= 17)) | (wd == 5) | ((wd == 6) & (hr < open_sun_hour))
+        # กรองชั่วโมง Rollover 17:00-17:59 NY (ตรงกับ 05:00-05:59 น. ฤดูหนาว)
+        # เฉพาะกรณีปิด GOLDNOW_KEEP_05_HOUR หรือใช้โหมด ny18 เพื่อกันแท่งเศษ 1 ชม.
+        if not allow_05:
+            ny_closed_mask = ny_closed_mask | (hr == 17)
+
+        df_spot = df_spot[~ny_closed_mask].copy()
+        if df_spot.empty:
+            return pd.DataFrame()
+
         shift_h = _session_shift_hours()
         # แปลง UTC -> America/New_York (จัดการ EST/EDT อัตโนมัติ) แล้วเลื่อนจุดตัดวันมาที่ 00:00
         ny_naive = df_spot.index.tz_convert(NY_TZ_NAME).tz_localize(None)
@@ -1246,7 +1287,11 @@ def fetch_hsh_api():
                         latest_price_data["last_updated"] = now.strftime("%H:%M:%S")
                         latest_price_data["data_status"] = data_status
 
-                    record_closed = is_ny_spot_closed(now) if SESSION_MODE in ("ny17", "ny18") else closed_mkt
+                    goldnow_paused = now.hour in GOLDNOW_PAUSE_HOURS_TH
+                    record_closed = (
+                        goldnow_paused
+                        or (is_ny_spot_closed(now) if SESSION_MODE in ("ny17", "ny18") else closed_mkt)
+                    )
                     appended = False
                     with state_lock:
                         if (not record_closed) or len(raw_ticks) == 0:
@@ -1353,7 +1398,10 @@ def boot_services():
         is_bg_owner = True
         atexit.register(flush_backup_on_shutdown)
         threading.Thread(target=fetch_hsh_api, daemon=True, name="hsh-fetcher").start()
-        log_msg("Boot", f"Services started (v{APP_VERSION}, auth={'ON' if BACKUP_ADMIN_KEY else 'OFF'})")
+        log_msg(
+            "Boot",
+            f"Services started (v{APP_VERSION}, session={SESSION_MODE}, keep05={'ON' if _allow_keep_05_hour() else 'OFF'}, auth={'ON' if BACKUP_ADMIN_KEY else 'OFF'})",
+        )
     else:
         is_bg_owner = False
         log_msg("Boot", "Running in read-only web worker mode (lock held by another process)")
@@ -1450,7 +1498,7 @@ INDEX_HTML = """<!DOCTYPE html>
     <div class="topbar">
       <div class="brand">
         <h1>🏆 Thai Gold 96.5% Analyst v3.2</h1>
-        <small>ข้อมูลจริงจาก HSH 96.50 API (ตัด XAU/USD &amp; USD/THB) · เวลาไทย UTC+7</small>
+        <small>ข้อมูลจริงจาก HSH 96.50 API · ตัดรอบ NY (แสดงเวลาไทย UTC+7) · พักแท่ง 02:00–04:59 น.</small>
       </div>
       <div class="controls">
         <button class="tf-btn active" data-tf="1h" onclick="setTF('1h')">1H</button>
@@ -1486,7 +1534,7 @@ INDEX_HTML = """<!DOCTYPE html>
         </div>
         <div class="legend-bar" id="legendBar">กำลังโหลดกราฟ...</div>
         <div id="chart"></div>
-        <div class="chart-note">หมายเหตุ: VWAP คำนวณด้วยจำนวน Tick การอัปเดตราคา HSH ต่อแท่งเป็น Volume Proxy เนื่องจาก API ไม่มีข้อมูล Volume · เสาร์-อาทิตย์พักการเก็บแท่ง · เครื่องหมาย * = แท่งยังไม่ครบ 200 แท่งสำหรับ EMA 200</div>
+        <div class="chart-note">หมายเหตุ: VWAP คำนวณด้วยจำนวน Tick การอัปเดตราคา HSH ต่อแท่งเป็น Volume Proxy เนื่องจาก API ไม่มีข้อมูล Volume · กรองช่วงนิ่ง 02:00–04:59 น. และเสาร์–อาทิตย์ · โหมด ny17 เก็บช่วง 05:00–05:59 น. ตามค่าเริ่มต้น · เครื่องหมาย * = แท่งยังไม่ครบ 200 แท่งสำหรับ EMA 200</div>
       </div>
 
       <div class="panel" style="padding: 8px;">
