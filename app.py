@@ -42,6 +42,14 @@ HSH_API_URL = "https://apicheckpricev3.huasengheng.com/api/Values/GetPrice"
 TICKS_FILE = "gold_ticks.json"
 WORKER_LOCK_FILE = os.environ.get("WORKER_LOCK_FILE", ".goldnow_worker.lock")
 TH_TZ = timezone(timedelta(hours=7))
+NY_TZ_NAME = "America/New_York"
+NY_TZ = ZoneInfo(NY_TZ_NAME)
+
+# เลือกรอบตัดแท่งเทียนผ่าน Render Env Var:
+# "ny17" = ตัดวัน 17:00 NY (ฤดูหนาวไทย 05/09/13/17/21/01 | ฤดูร้อน 04/08/12/16/20/00)
+# "ny18" = เริ่มกริด 4H ที่ 18:00 NY (ฤดูหนาวไทย 06/10/14/18/22/02 | ฤดูร้อน 05/09/13/17/21/01)
+# "utc"  = แบบเดิม (1D 07:00 น. ตลอดปี)
+SESSION_MODE = os.environ.get("SESSION_MODE", "ny17").strip().lower()
 
 FETCH_INTERVAL = max(2, int(os.environ.get("FETCH_INTERVAL", "5")))
 REBUILD_MIN_INTERVAL = max(5, int(os.environ.get("REBUILD_MIN_INTERVAL", "15")))
@@ -143,8 +151,18 @@ def log_msg(tag: str, msg: str):
     print(f"[{ts}] [{tag}] {msg}", flush=True)
 
 
-def is_market_closed(now_dt: datetime) -> bool:
-    return (now_dt.weekday() in (5, 6)) or (now_dt.strftime("%Y-%m-%d") in MARKET_HOLIDAYS)
+def is_ny_spot_closed(now_dt: datetime) -> bool:
+    """ปิดตลาด Gold Spot ตามเวลา NY: ศุกร์ 17:00 -> อาทิตย์ 18:00 NY และพักรายวัน 17:00-18:00 NY"""
+    if now_dt.strftime("%Y-%m-%d") in MARKET_HOLIDAYS:
+        return True
+    ny_dt = now_dt.astimezone(NY_TZ)
+    wd, hr = ny_dt.weekday(), ny_dt.hour
+    return (
+        (wd == 4 and hr >= 17)
+        or (wd == 5)
+        or (wd == 6 and hr < 18)
+        or (hr == 17)
+    )
 
 
 def is_admin_authorized() -> bool:
@@ -263,9 +281,73 @@ def compress_ticks_backup(raw_bytes: bytes) -> bytes:
 
 
 # ==================== 4. Technical Analysis Engine (Ported from Pine v3.2) ====================
+def _session_shift_hours() -> int:
+    # ny17: 17:00 NY + 7h = 00:00 | ny18: 18:00 NY + 6h = 00:00
+    return 6 if SESSION_MODE == "ny18" else 7
+
+
+def _session_naive_to_utc_ts(naive_idx: pd.DatetimeIndex, shift_hours: int) -> np.ndarray:
+    ny_naive = naive_idx - pd.Timedelta(hours=shift_hours)
+    ny_aware = ny_naive.tz_localize(
+        NY_TZ_NAME, nonexistent="shift_forward", ambiguous=False
+    )
+    epoch = pd.Timestamp("1970-01-01", tz="UTC")
+    return ((ny_aware.tz_convert("UTC") - epoch) // pd.Timedelta("1s")).to_numpy(dtype="int64")
+
+
 def build_ohlc_from_ticks(df_ticks: pd.DataFrame, tf_key: str) -> pd.DataFrame:
     rule = TF_CONFIG[tf_key]["rule"]
     tf_sec = TF_CONFIG[tf_key]["sec"]
+
+    if df_ticks.empty:
+        return pd.DataFrame()
+
+    df_spot = df_ticks.copy()
+    epoch = pd.Timestamp("1970-01-01", tz="UTC")
+
+    if SESSION_MODE in ("ny17", "ny18"):
+        shift_h = _session_shift_hours()
+        # แปลง UTC -> America/New_York (จัดการ EST/EDT อัตโนมัติ) แล้วเลื่อนจุดตัดวันมาที่ 00:00
+        ny_naive = df_spot.index.tz_convert(NY_TZ_NAME).tz_localize(None)
+        df_spot.index = ny_naive + pd.Timedelta(hours=shift_h)
+        resample_kwargs = {"label": "left", "closed": "left", "origin": "start_day"}
+    else:
+        df_spot.index = df_spot.index.tz_convert("UTC")
+        resample_kwargs = {"label": "left", "closed": "left"}
+        if tf_key in ("1h", "4h"):
+            resample_kwargs["origin"] = "epoch"
+
+    resampled = df_spot["price"].resample(rule, **resample_kwargs)
+    ohlc = resampled.ohlc()
+    ohlc["volume"] = resampled.count()
+    ohlc = ohlc.dropna(subset=["open", "high", "low", "close"]).copy()
+    if ohlc.empty:
+        return ohlc
+
+    # ใช้ราคาจริง HSH 96.50 Sell โดยตรง
+    ohlc["open"] = ohlc["open"].astype(float)
+    ohlc["high"] = ohlc["high"].astype(float)
+    ohlc["low"] = ohlc["low"].astype(float)
+    ohlc["close"] = ohlc["close"].astype(float)
+    ohlc["volume"] = ohlc["volume"].astype(float).clip(lower=1.0)
+
+    if SESSION_MODE in ("ny17", "ny18"):
+        shift_h = _session_shift_hours()
+        session_idx = ohlc.index
+        ohlc["session_dt"] = session_idx
+        open_ts = _session_naive_to_utc_ts(session_idx, shift_h)
+        close_ts = _session_naive_to_utc_ts(session_idx + pd.Timedelta(seconds=tf_sec), shift_h)
+
+        # คืน index เป็น UTC จริง เพื่อให้ source_time และ timestamp อ้างอิงเวลาจริง
+        ohlc.index = pd.to_datetime(open_ts, unit="s", utc=True)
+        ohlc["open_ts"] = open_ts
+        ohlc["close_ts"] = close_ts
+    else:
+        ohlc["session_dt"] = ohlc.index.tz_localize(None)
+        ohlc["open_ts"] = ((ohlc.index.tz_convert("UTC") - epoch) // pd.Timedelta("1s")).astype("int64")
+        ohlc["close_ts"] = ohlc["open_ts"] + tf_sec
+
+    return ohlc
 
     # Gold spot 4H/1D candles use UTC session boundaries:
     # 4H: 00/04/08/12/16/20 UTC
@@ -356,15 +438,16 @@ def compute_local_indicators(df: pd.DataFrame, tf_key: str) -> pd.DataFrame:
     dx = pd.Series(np.where(di_total > 0.0, 100.0 * np.abs(df["plus_di"] - df["minus_di"]) / di_total, 0.0), index=df.index)
     df["adx"] = rma_series(dx, ADX_SMOOTH)
 
-    # Anchored VWAP (ใช้ Tick Count ต่อแท่งเป็น Volume Proxy เนื่องจาก HSH API ไม่มี Volume)
+    # Anchored VWAP (รีเซ็ตตาม session_dt ของรอบตลาด NY ไม่ใช่ UTC)
     anchor = TF_CONFIG[tf_key]["vwap_anchor"]
+    s_dt = df["session_dt"] if "session_dt" in df.columns else df.index.to_series()
     if anchor == "D":
-        anchor_key = df.index.strftime("%Y-%m-%d")
+        anchor_key = s_dt.dt.strftime("%Y-%m-%d")
     elif anchor == "W":
-        iso = df.index.isocalendar()
-        anchor_key = iso.year.astype(str) + "-W" + iso.week.astype(str).str.zfill(2)
+        iso = s_dt.dt.isocalendar()
+        anchor_key = iso["year"].astype(str) + "-W" + iso["week"].astype(str).str.zfill(2)
     else:
-        anchor_key = df.index.strftime("%Y-%m")
+        anchor_key = s_dt.dt.strftime("%Y-%m")
 
     hlc3 = (h + l + c) / 3.0
     pv = hlc3 * df["volume"]
@@ -1198,7 +1281,9 @@ def fetch_hsh_api():
                                 or (now_ts - raw_ticks[-1]["time"] >= UNCHANGED_TICK_INTERVAL)
                             )
                             if should_append:
-                                raw_ticks.append({"time": now_ts, "price": sell_price})
+                                record_closed = is_ny_spot_closed(now) if SESSION_MODE in ("ny17", "ny18") else closed_mkt
+				with state_lock:
+    					if (not record_closed) or len(raw_ticks) == 0:
                                 cutoff = ((now_ts - TICK_RETENTION_DAYS * 86400) // 3600) * 3600
                                 if raw_ticks[0]["time"] < cutoff:
                                     raw_ticks = [t for t in raw_ticks if t["time"] >= cutoff]
