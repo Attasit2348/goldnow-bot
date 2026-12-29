@@ -12,6 +12,7 @@ import atexit
 import numpy as np
 import pandas as pd
 from datetime import datetime, timezone, timedelta
+from zoneinfo import ZoneInfo
 from backup_manager import restore_file, backup_file
 from gold_monitor import monitor_bp, start_monitor_worker, update_gold_price, flush_config_backup
 from portfolio import port_bp, init_portfolio, flush_portfolio_backup
@@ -149,6 +150,10 @@ last_alerted_bar_ts = None
 def log_msg(tag: str, msg: str):
     ts = datetime.now(TH_TZ).strftime("%H:%M:%S")
     print(f"[{ts}] [{tag}] {msg}", flush=True)
+
+
+def is_market_closed(now_dt: datetime) -> bool:
+    return (now_dt.weekday() in (5, 6)) or (now_dt.strftime("%Y-%m-%d") in MARKET_HOLIDAYS)
 
 
 def is_ny_spot_closed(now_dt: datetime) -> bool:
@@ -349,35 +354,6 @@ def build_ohlc_from_ticks(df_ticks: pd.DataFrame, tf_key: str) -> pd.DataFrame:
 
     return ohlc
 
-    # Gold spot 4H/1D candles use UTC session boundaries:
-    # 4H: 00/04/08/12/16/20 UTC
-    # 1D: 00:00 UTC
-    df_spot = df_ticks.copy()
-    df_spot.index = df_spot.index.tz_convert("UTC")
-    resample_kwargs = {"label": "left", "closed": "left"}
-    if tf_key in ("1h", "4h"):
-        resample_kwargs["origin"] = "epoch"
-    resampled = df_spot["price"].resample(rule, **resample_kwargs)
-    ohlc = resampled.ohlc()
-    ohlc["volume"] = resampled.count()
-    ohlc = ohlc.dropna(subset=["open", "high", "low", "close"]).copy()
-    if ohlc.empty:
-        return ohlc
-
-    # ใช้ราคาจริง HSH 96.50 Sell โดยตรง (ไม่ผ่านสูตร XAU/USD * USD/THB)
-    ohlc["open"] = ohlc["open"].astype(float)
-    ohlc["high"] = ohlc["high"].astype(float)
-    ohlc["low"] = ohlc["low"].astype(float)
-    ohlc["close"] = ohlc["close"].astype(float)
-    ohlc["volume"] = ohlc["volume"].astype(float).clip(lower=1.0)
-
-    # วิธีแปลง Unix timestamp (seconds) ที่รองรับ Pandas 1.x / 2.x / 3.x ทุกความละเอียดเวลา
-    ohlc["open_ts"] = (
-        (ohlc.index.tz_convert("UTC") - pd.Timestamp("1970-01-01", tz="UTC")) // pd.Timedelta("1s")
-    ).astype("int64")
-    ohlc["close_ts"] = ohlc["open_ts"] + tf_sec
-    return ohlc
-
 
 def compute_local_indicators(df: pd.DataFrame, tf_key: str) -> pd.DataFrame:
     if df.empty:
@@ -540,8 +516,6 @@ def latest_confirmed_trend(df_ctx: pd.DataFrame, now_ts: int) -> int:
     if not closed.empty:
         return int(closed.iloc[-1]["mtf_trend"])
     return int(df_ctx.iloc[-1]["mtf_trend"])
-
-
 
 
 def evaluate_signals_and_plan(df: pd.DataFrame, now_ts: int, live_sell: float, live_buy: float, data_status: str, tf_key: str, live_mtf: dict):
@@ -1272,18 +1246,17 @@ def fetch_hsh_api():
                         latest_price_data["last_updated"] = now.strftime("%H:%M:%S")
                         latest_price_data["data_status"] = data_status
 
+                    record_closed = is_ny_spot_closed(now) if SESSION_MODE in ("ny17", "ny18") else closed_mkt
                     appended = False
                     with state_lock:
-                        if (not closed_mkt) or len(raw_ticks) == 0:
+                        if (not record_closed) or len(raw_ticks) == 0:
                             should_append = (
                                 len(raw_ticks) == 0
                                 or sell_price != raw_ticks[-1]["price"]
                                 or (now_ts - raw_ticks[-1]["time"] >= UNCHANGED_TICK_INTERVAL)
                             )
                             if should_append:
-                                record_closed = is_ny_spot_closed(now) if SESSION_MODE in ("ny17", "ny18") else closed_mkt
-				with state_lock:
-    					if (not record_closed) or len(raw_ticks) == 0:
+                                raw_ticks.append({"time": now_ts, "price": sell_price})
                                 cutoff = ((now_ts - TICK_RETENTION_DAYS * 86400) // 3600) * 3600
                                 if raw_ticks[0]["time"] < cutoff:
                                     raw_ticks = [t for t in raw_ticks if t["time"] >= cutoff]
