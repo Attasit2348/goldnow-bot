@@ -1,6 +1,6 @@
 {
-  "buy": 56400.0,
-  "watch": 56640.0,
+  "buy": 56300.0,
+  "watch": 56600.0,
   "sell": 0.0,
   "sell_alert_basis": "BUYBACK",
   "alert_hysteresis": 50.0,
@@ -9,7 +9,7 @@
   "max_alert_spread": 80.0,
   "mute_weekend": false,
   "buz_en": true,
-  "buz_vol": 96,
+  "buz_vol": 100,
   "browser_notify": false,
-  "updated_at": "2026-12-31 08:42:53"
+  "updated_at": "2026-12-31 12:33:02"
 }
